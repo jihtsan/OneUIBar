@@ -37,7 +37,7 @@ final class NativeIcons {
         Set<String> wanted = new LinkedHashSet<>();
         if (active)
             for (String slot : Prefs.SLOTS) {
-                if (cfg.on("hide_" + slot)) wanted.add(slot);
+                if (cfg.on(cfg.hideKey(slot))) wanted.add(slot);
             }
         if (owned.isEmpty() && wanted.isEmpty()) return true;
         if (!allowed(c)) return false;

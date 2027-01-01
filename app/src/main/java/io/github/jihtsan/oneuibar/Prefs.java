@@ -33,6 +33,23 @@ final class Prefs {
         return p.getString("order", ORDER).split(",");
     }
 
+    boolean compact() {
+        return number("style", 0) == 1;
+    }
+
+    String hideKey(String slot) {
+        return compact() && (slot.equals("wifi") || slot.equals("mobile"))
+                ? "hide_compact_" + slot : "hide_" + slot;
+    }
+
+    int compactInk(boolean night) {
+        return switch (number("ink", 0)) {
+            case 1 -> android.graphics.Color.WHITE;
+            case 2 -> android.graphics.Color.BLACK;
+            default -> night ? android.graphics.Color.WHITE : android.graphics.Color.BLACK;
+        };
+    }
+
     int accent() {
         return PALETTE[number("color", 0)];
     }
