@@ -1,0 +1,629 @@
+package io.github.jihtsan.oneuibar;
+
+import android.app.*;
+import android.content.*;
+import android.content.pm.PackageManager;
+import android.graphics.*;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.*;
+import android.provider.Settings;
+import android.view.*;
+import android.widget.*;
+
+import java.util.*;
+import java.util.function.*;
+
+public final class MainActivity extends Activity {
+    private static final int INK = 0xFF113730,
+            MUTED = 0xFF536E69,
+            GREEN = 0xFF076953,
+            MINT = 0xFFD8F5E9,
+            SOFT = 0xFFF0F5F3,
+            WHITE = Color.WHITE;
+    private Prefs cfg;
+    private GrantFlow grant;
+    private LinearLayout root, tabs, body;
+    private ScrollView scroll;
+    private Preview demo;
+    private TextView power, state;
+    private int page, battery, temperature;
+    private boolean charging;
+    private final Handler main = new Handler(Looper.getMainLooper());
+
+    @Override
+    public void onCreate(Bundle saved) {
+        super.onCreate(saved);
+        cfg = new Prefs(this);
+        page = saved == null ? 0 : saved.getInt("page");
+        grant = new GrantFlow(this, this::render);
+        root = column();
+        root.setOnApplyWindowInsetsListener(
+                (v, window) -> {
+                    Insets gap =
+                            window.getInsets(
+                                    WindowInsets.Type.systemBars()
+                                            | WindowInsets.Type.displayCutout());
+                    int top = gap.top + dp(12);
+                    if (BarService.active && cfg.on("strip")) {
+                        top = Math.max(top, dp(cfg.number("top", 58) + cfg.number("text", 12) + 6));
+                    }
+                    v.setPadding(gap.left + dp(17), top, gap.right + dp(17), gap.bottom);
+                    return window;
+                });
+        LinearLayout title = row();
+        TextView heading = label("One UI Bar", 26, INK, true);
+        title.addView(heading, weight());
+        power = button("", GREEN, WHITE, this::toggle);
+        title.addView(power);
+        root.addView(title);
+        state = label("", 13, MUTED, false);
+        root.addView(state);
+        tabs = row();
+        tabs.setBackground(pill(0xFFE2EBE7, 19));
+        tabs.setPadding(dp(4), dp(4), dp(4), dp(4));
+        space(root, 12);
+        root.addView(tabs);
+        scroll = new ScrollView(this);
+        body = column();
+        body.setPadding(0, 0, 0, dp(30));
+        scroll.addView(body);
+        scroll.setVerticalScrollBarEnabled(false);
+        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        setContentView(root);
+        if (!BarService.active) NativeIcons.sync(this, false);
+        render();
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        state.putInt("page", page);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        render();
+    }
+
+    private final BroadcastReceiver batteryListener =
+            new BroadcastReceiver() {
+                @Override
+                public void onReceive(Context context, Intent now) {
+                    battery =
+                            Geometry.charge(
+                                    now.getIntExtra(BatteryManager.EXTRA_LEVEL, 0),
+                                    now.getIntExtra(BatteryManager.EXTRA_SCALE, 100));
+                    temperature = now.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1);
+                    charging = now.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0;
+                    updateTitle();
+                    if (demo != null) demo.invalidate();
+                }
+            };
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        registerReceiver(
+                batteryListener,
+                new IntentFilter(Intent.ACTION_BATTERY_CHANGED),
+                RECEIVER_NOT_EXPORTED);
+    }
+
+    @Override
+    protected void onStop() {
+        unregisterReceiver(batteryListener);
+        super.onStop();
+    }
+
+    @Override
+    protected void onDestroy() {
+        main.removeCallbacksAndMessages(null);
+        grant.dispose();
+        super.onDestroy();
+    }
+
+    private void toggle() {
+        Intent s = new Intent(this, BarService.class);
+        if (BarService.active) {
+            stopService(s);
+        } else if (!Settings.canDrawOverlays(this)) {
+            page = 2;
+            render();
+            overlay();
+            return;
+        } else {
+            try {
+                startForegroundService(s);
+            } catch (RuntimeException e) {
+                message("系统未允许启动，请检查悬浮窗权限");
+            }
+        }
+        main.postDelayed(this::render, 450);
+        main.postDelayed(this::updateTitle, 1500);
+    }
+
+    private void overlay() {
+        Intent intent =
+                new Intent(
+                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:" + getPackageName()));
+        try {
+            startActivity(intent);
+        } catch (ActivityNotFoundException e) {
+            startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION));
+        }
+    }
+
+    private void updateTitle() {
+        boolean on = BarService.active;
+        power.setText(on ? "停用" : "启用");
+        setColor(power, on ? MINT : GREEN, on ? GREEN : WHITE);
+        root.requestApplyInsets();
+        state.setText(getString(R.string.status_text, on ? "电量环运行中" : "电量环已关闭", battery));
+    }
+
+    private void render() {
+        updateTitle();
+        demo = null;
+        tabs.removeAllViews();
+        String[] names = {"电量环", "状态栏", "权限"};
+        for (int i = 0; i < names.length; i++) {
+            final int pos = i;
+            tabs.addView(
+                    button(
+                            names[i],
+                            i == page ? WHITE : 0,
+                            i == page ? INK : MUTED,
+                            () -> {
+                                page = pos;
+                                scroll.scrollTo(0, 0);
+                                render();
+                            }),
+                    weight());
+        }
+        int savedY = scroll.getScrollY();
+        body.removeAllViews();
+        if (page == 0) ringControls();
+        else if (page == 1) stripControls();
+        else accessControls();
+        scroll.post(() -> scroll.scrollTo(0, savedY));
+    }
+
+    private void ringControls() {
+        space(body, 14);
+        demo = new Preview();
+        body.addView(demo, new LinearLayout.LayoutParams(-1, dp(141)));
+        LinearLayout calibration = card("前摄校准");
+        hint(calibration, "对照实物镜头微调。圆环偏上时增加纵向偏移，每格 0.25 dp。");
+        slider(calibration, "横向偏移", "x", 0, -80, 80, 4);
+        slider(calibration, "纵向偏移", "y", Prefs.S26 ? 12 : 0, -80, 80, 4);
+        slider(calibration, "半径", "radius", Prefs.S26 ? 64 : 60, 32, 124, 4);
+        slider(calibration, "线宽", "stroke", 8, 3, 24, 4);
+        space(calibration, 8);
+        calibration.addView(
+                button(
+                        "重置校准",
+                        SOFT,
+                        GREEN,
+                        () -> {
+                            cfg.p
+                                    .edit()
+                                    .remove("x")
+                                    .remove("y")
+                                    .remove("radius")
+                                    .remove("stroke")
+                                    .apply();
+                            render();
+                        }));
+        LinearLayout colors = card("配色与充电");
+        LinearLayout palette = row();
+        String[] tone = {"松绿", "海蓝", "琥珀", "丁香", "白色"};
+        for (int i = 0; i < Prefs.PALETTE.length; i++) {
+            int n = i;
+            TextView sw =
+                    button(
+                            cfg.number("color", 0) == i ? "✓" : "",
+                            Prefs.PALETTE[i],
+                            INK,
+                            () -> {
+                                cfg.set("color", n);
+                                render();
+                            });
+            sw.setContentDescription(tone[i]);
+            sw.setTextSize(19);
+            GradientDrawable bg = pill(Prefs.PALETTE[i], 25);
+            bg.setStroke(
+                    dp(n == cfg.number("color", 0) ? 2 : 1),
+                    n == cfg.number("color", 0) ? INK : 0x22000000);
+            sw.setBackground(bg);
+            LinearLayout.LayoutParams w = new LinearLayout.LayoutParams(0, dp(43), 1);
+            w.setMargins(dp(3), 0, dp(3), 0);
+            palette.addView(sw, w);
+        }
+        colors.addView(palette);
+        space(colors, 13);
+        choose(colors, "anim", Prefs.MOTIONS, 0);
+        hint(colors, "预览会演示充电动画。实际圆环仅在接入电源时播放，电量低于或等于 15% 且未充电时变为珊瑚红。");
+        LinearLayout behavior = card("显示条件");
+        toggleRow(behavior, "全屏应用中隐藏", "fullscreen");
+        toggleRow(behavior, "横屏时隐藏", "landscape");
+    }
+
+    private void stripControls() {
+        LinearLayout panel = card("自定义指示栏");
+        toggleRow(panel, "显示指示栏", "strip");
+        hint(panel, "可在状态栏旁或下方显示。调整上边距避免重叠。原生通知、隐私指示与系统交互保持原样。");
+        choose(panel, "side", new String[] {"居左", "居右", "居中"}, 1);
+        slider(panel, "距顶部", "top", 58, 8, 94, 1);
+        slider(panel, "左右留白", "inset", 14, 0, 90, 1);
+        slider(panel, "字号", "text", 12, 9, 17, 1);
+        toggleRow(panel, "透明底色", "clear");
+        toggleRow(panel, "透明时使用深色图标", "dark");
+        LinearLayout items = card("从左到右");
+        hint(items, "勾选要显示的项目。没有连接、闹钟或静音状态时，对应项目自动收起。");
+        String[] order = cfg.order();
+        for (int j = 0; j < order.length; j++) {
+            int index = j;
+            String key = order[j];
+            LinearLayout line = row();
+            CheckBox box = new CheckBox(this);
+            box.setText(Prefs.LABELS[Arrays.asList(Prefs.KEYS).indexOf(key)]);
+            box.setTextSize(15);
+            box.setTextColor(INK);
+            box.setChecked(cfg.on("item_" + key));
+            box.setOnCheckedChangeListener((b, v) -> cfg.set("item_" + key, v));
+            line.addView(box, weight());
+            for (int dir : new int[] {-1, 1}) {
+                boolean valid = j + dir >= 0 && j + dir < order.length;
+                TextView arrow =
+                        button(
+                                dir < 0 ? "↑" : "↓",
+                                SOFT,
+                                valid ? GREEN : 0x44999999,
+                                () -> {
+                                    Collections.swap(Arrays.asList(order), index, index + dir);
+                                    cfg.p
+                                            .edit()
+                                            .putString("order", String.join(",", order))
+                                            .apply();
+                                    render();
+                                });
+                arrow.setEnabled(valid);
+                arrow.setContentDescription(box.getText() + (dir < 0 ? "前移" : "后移"));
+                line.addView(arrow);
+                line.addView(new View(this), new LinearLayout.LayoutParams(dp(4), 1));
+            }
+            items.addView(line);
+            space(items, 4);
+        }
+        LinearLayout nativePanel = card("One UI 原生图标");
+        if (NativeIcons.allowed(this)) {
+            hint(nativePanel, "勾选后，运行期间隐藏相应的系统图标。各机型可隐藏项不同，先确认替代指示正常。停用时还原本应用更改的项目。");
+            for (int i = 0; i < Prefs.SLOTS.length; i++)
+                toggleRow(nativePanel, "隐藏" + Prefs.SOURCES[i], "hide_" + Prefs.SLOTS[i]);
+        } else {
+            hint(nativePanel, "授权后可隐藏重复的原生图标。基础电量环与指示栏无需此权限。");
+            nativePanel.addView(
+                    button(
+                            "查看授权",
+                            MINT,
+                            GREEN,
+                            () -> {
+                                page = 2;
+                                scroll.scrollTo(0, 0);
+                                render();
+                            }));
+        }
+        if (!cfg.p.getStringSet("edited_slots", Collections.emptySet()).isEmpty()
+                && !BarService.active) hint(nativePanel, "有待还原的项目，请在权限页重新授权并执行恢复。");
+    }
+
+    private void accessControls() {
+        LinearLayout floatPanel = card("悬浮窗");
+        boolean overlay = Settings.canDrawOverlays(this);
+        hint(
+                floatPanel,
+                overlay ? "已允许。顶部的「启用」按钮可开启电量环。" : "打开系统悬浮窗列表，找到 One UI Bar 并允许显示，再回来点启用。");
+        floatPanel.addView(button("打开悬浮窗设置", SOFT, GREEN, this::overlay));
+        if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            space(floatPanel, 8);
+            floatPanel.addView(
+                    button(
+                            "允许通知，提供快捷停用",
+                            SOFT,
+                            GREEN,
+                            () ->
+                                    requestPermissions(
+                                            new String[] {
+                                                android.Manifest.permission.POST_NOTIFICATIONS
+                                            },
+                                            8)));
+        }
+        LinearLayout admin = card("管理系统图标");
+        hint(
+                admin,
+                NativeIcons.allowed(this)
+                        ? "已获写入安全设置权限。进入「状态栏」页选择要隐藏的系统图标。"
+                        : "可选。仅在管理原生图标时使用。通过 Shizuku 为本应用授予写入安全设置权限，此权限会一直保留到撤销或卸载。");
+        if (!NativeIcons.allowed(this)) {
+            admin.addView(
+                    button(
+                            "通过 Shizuku 授权",
+                            MINT,
+                            GREEN,
+                            () ->
+                                    new AlertDialog.Builder(this)
+                                            .setTitle("允许管理原生图标？")
+                                            .setMessage(
+                                                    "将通过 Shizuku 为 One UI Bar 授予"
+                                                        + " WRITE_SECURE_SETTINGS。授权后不需要 Shizuku"
+                                                        + " 常驻。")
+                                            .setPositiveButton("继续", (d, i) -> grant.start())
+                                            .setNegativeButton("取消", null)
+                                            .show()));
+            hint(admin, "也可在已连接的电脑上执行");
+            TextView cmd =
+                    label(
+                            "adb shell pm grant "
+                                    + getPackageName()
+                                    + " android.permission.WRITE_SECURE_SETTINGS",
+                            13,
+                            INK,
+                            false);
+            cmd.setTextIsSelectable(true);
+            admin.addView(cmd);
+        }
+        LinearLayout recovery = card("停用与恢复");
+        hint(recovery, "卸载前请先停用。若系统强行结束服务，重开应用即可尝试还原本应用隐藏的图标。");
+        recovery.addView(
+                button(
+                        "停用并恢复本应用的更改",
+                        SOFT,
+                        GREEN,
+                        () -> {
+                            stopService(new Intent(this, BarService.class));
+                            main.postDelayed(
+                                    () -> {
+                                        message(NativeIcons.sync(this, false) ? "已还原" : "请先恢复授权");
+                                        render();
+                                    },
+                                    350);
+                        }));
+        if (NativeIcons.allowed(this) && NativeIcons.outsideBattery(this)) {
+            hint(recovery, "检测到其他工具隐藏了电池。需要接管或还原时，可单独清除此项。");
+            recovery.addView(
+                    button(
+                            "恢复原生电池",
+                            MINT,
+                            GREEN,
+                            () -> {
+                                cfg.set("hide_battery_icon", false);
+                                message(NativeIcons.restoreBattery(this) ? "已恢复原生电池" : "未能恢复");
+                                render();
+                            }));
+        }
+        hint(recovery, "One UI Bar  0.1.0    ·    本地运行，无联网权限");
+    }
+
+    private void choose(LinearLayout host, String key, String[] names, int def) {
+        LinearLayout line = row();
+        for (int i = 0; i < names.length; i++) {
+            int idx = i;
+            boolean chosen = i == cfg.number(key, def);
+            line.addView(
+                    button(
+                            names[i],
+                            chosen ? GREEN : SOFT,
+                            chosen ? WHITE : MUTED,
+                            () -> {
+                                cfg.set(key, idx);
+                                render();
+                            }),
+                    weight());
+            if (i + 1 < names.length)
+                line.addView(new View(this), new LinearLayout.LayoutParams(dp(5), 1));
+        }
+        host.addView(line);
+    }
+
+    private void slider(
+            LinearLayout host, String title, String key, int def, int min, int max, int unit) {
+        space(host, 8);
+        LinearLayout header = row();
+        TextView amount = label("", 14, GREEN, true);
+        header.addView(label(title, 15, INK, false), weight());
+        header.addView(amount);
+        host.addView(header);
+        LinearLayout line = row();
+        SeekBar seek = new SeekBar(this);
+        seek.setMax(max - min);
+        seek.setProgress(cfg.number(key, def) - min);
+        seek.setContentDescription(title);
+        IntConsumer apply =
+                value -> {
+                    amount.setText(
+                            String.format(
+                                    Locale.ROOT,
+                                    "%s dp",
+                                    new java.math.BigDecimal(value)
+                                            .divide(java.math.BigDecimal.valueOf(unit))
+                                            .stripTrailingZeros()
+                                            .toPlainString()));
+                    if (demo != null) demo.invalidate();
+                };
+        apply.accept(cfg.number(key, def));
+        seek.setOnSeekBarChangeListener(
+                new SeekBar.OnSeekBarChangeListener() {
+                    public void onStartTrackingTouch(SeekBar s) {}
+
+                    public void onStopTrackingTouch(SeekBar s) {
+                        root.requestApplyInsets();
+                    }
+
+                    public void onProgressChanged(SeekBar s, int v, boolean user) {
+                        cfg.set(key, v + min);
+                        apply.accept(v + min);
+                        if (!user) root.requestApplyInsets();
+                    }
+                });
+        TextView minus = button("−", SOFT, GREEN, () -> seek.incrementProgressBy(-1));
+        TextView plus = button("＋", SOFT, GREEN, () -> seek.incrementProgressBy(1));
+        minus.setContentDescription("减小" + title);
+        plus.setContentDescription("增加" + title);
+        line.addView(minus);
+        line.addView(seek, weight());
+        line.addView(plus);
+        host.addView(line);
+    }
+
+    private void toggleRow(LinearLayout host, String name, String key) {
+        LinearLayout line = row();
+        Switch control = new Switch(this);
+        control.setContentDescription(name);
+        control.setChecked(cfg.on(key));
+        control.setOnCheckedChangeListener(
+                (v, b) -> {
+                    cfg.set(key, b);
+                    if (key.equals("strip")) root.requestApplyInsets();
+                });
+        line.addView(label(name, 15, INK, false), weight());
+        line.addView(control);
+        line.setOnClickListener(v -> control.toggle());
+        line.setMinimumHeight(dp(47));
+        host.addView(line);
+    }
+
+    private final class Preview extends View {
+        private final Ring ring = new Ring();
+        private final Paint pen = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        Preview() {
+            super(MainActivity.this);
+            GradientDrawable bg =
+                    new GradientDrawable(
+                            GradientDrawable.Orientation.TL_BR, new int[] {0xff14352f, 0xff184d48});
+            bg.setCornerRadius(dp(24));
+            setBackground(bg);
+            setContentDescription("充电动画预览");
+        }
+
+        @Override
+        protected void onDraw(Canvas c) {
+            float h = getHeight() / 2f;
+            float x = getWidth() * .755f,
+                    scale = getResources().getDisplayMetrics().density * 2.15f;
+            pen.setColor(0xff081918);
+            c.drawCircle(x, h, scale * 10, pen);
+            ring.draw(
+                    c,
+                    x + cfg.x() * scale / 4,
+                    h + (cfg.y() - (Prefs.S26 ? 12 : 0)) * scale / 4,
+                    cfg.radius() * scale / 4,
+                    cfg.stroke() * scale / 4,
+                    cfg.accent(),
+                    battery,
+                    true,
+                    cfg.number("anim", 0));
+            pen.setColor(0xffb5e9d8);
+            pen.setTextSize(dp(13));
+            pen.setFakeBoldText(false);
+            c.drawText("充电动画预览", dp(21), h - dp(30), pen);
+            pen.setTextSize(dp(34));
+            pen.setColor(WHITE);
+            pen.setFakeBoldText(true);
+            c.drawText(battery + "%", dp(20), h + dp(10), pen);
+            pen.setFakeBoldText(false);
+            pen.setTextSize(dp(13));
+            pen.setColor(0xffb5e9d8);
+            c.drawText(
+                    (charging ? "已接入电源" : "使用电池")
+                            + (temperature >= 0 ? "   " + temperature / 10f + "°C" : ""),
+                    dp(21),
+                    h + dp(36),
+                    pen);
+            if (cfg.number("anim", 0) != 2) postInvalidateDelayed(45);
+        }
+    }
+
+    private int dp(int n) {
+        return Math.round(getResources().getDisplayMetrics().density * n);
+    }
+
+    private GradientDrawable pill(int color, int radius) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(color);
+        d.setCornerRadius(dp(radius));
+        return d;
+    }
+
+    private LinearLayout column() {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.VERTICAL);
+        return l;
+    }
+
+    private LinearLayout row() {
+        LinearLayout l = new LinearLayout(this);
+        l.setGravity(Gravity.CENTER_VERTICAL);
+        return l;
+    }
+
+    private LinearLayout.LayoutParams weight() {
+        return new LinearLayout.LayoutParams(0, -2, 1);
+    }
+
+    private void space(LinearLayout host, int h) {
+        host.addView(new View(this), new LinearLayout.LayoutParams(1, dp(h)));
+    }
+
+    private TextView label(String s, float sz, int color, boolean bold) {
+        TextView v = new TextView(this);
+        v.setText(s);
+        v.setTextColor(color);
+        v.setTextSize(sz);
+        if (bold) v.setTypeface(Typeface.DEFAULT_BOLD);
+        return v;
+    }
+
+    private void setColor(TextView v, int bg, int fg) {
+        v.setBackground(pill(bg, 16));
+        v.setTextColor(fg);
+    }
+
+    private TextView button(String s, int bg, int fg, Runnable run) {
+        TextView v = label(s, 14, fg, true);
+        v.setGravity(Gravity.CENTER);
+        v.setPadding(dp(9), dp(7), dp(9), dp(7));
+        v.setMinimumHeight(dp(40));
+        v.setMinWidth(dp(43));
+        v.setOnClickListener(x -> run.run());
+        v.setFocusable(true);
+        setColor(v, bg, fg);
+        return v;
+    }
+
+    private void hint(LinearLayout l, String msg) {
+        TextView v = label(msg, 13, MUTED, false);
+        v.setLineSpacing(dp(2), 1);
+        v.setPadding(0, dp(7), 0, dp(10));
+        l.addView(v);
+    }
+
+    private LinearLayout card(String s) {
+        space(body, 14);
+        LinearLayout l = column();
+        l.setPadding(dp(17), dp(16), dp(17), dp(16));
+        l.setBackground(pill(WHITE, 23));
+        l.addView(label(s, 18, INK, true));
+        space(l, 5);
+        body.addView(l);
+        return l;
+    }
+
+    private void message(String s) {
+        Toast.makeText(this, s, Toast.LENGTH_SHORT).show();
+    }
+}
