@@ -10,6 +10,8 @@ import android.os.*;
 import android.provider.Settings;
 import android.view.*;
 import android.widget.*;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 
 import rikka.shizuku.Shizuku;
 
@@ -44,7 +46,10 @@ public final class MainActivity extends Activity {
     private final Shizuku.OnRequestPermissionResultListener permission = (code, result) -> {
         if (code == DynamicInk.REQUEST) showSmartStatus();
     };
-    private int page, battery, temperature;
+    private MenuPage page;
+    private final OnBackInvokedCallback backToSettings = () -> navigate(MenuPage.SETTINGS);
+    private boolean handlingBack;
+    private int battery, temperature;
     private boolean charging;
     private final Handler main = new Handler(Looper.getMainLooper());
 
@@ -53,7 +58,7 @@ public final class MainActivity extends Activity {
         super.onCreate(saved);
         cfg = new Prefs(this);
         signalSlot = saved == null ? 0 : saved.getInt("signalSlot");
-        page = saved == null ? 0 : saved.getInt("page");
+        page = MenuPage.restore(saved == null ? null : saved.getString("menu"));
         grant = new GrantFlow(this, this::render);
         root = column();
         root.setOnApplyWindowInsetsListener(
@@ -96,7 +101,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
-        state.putInt("page", page);
+        state.putString("menu", page.name());
         state.putInt("signalSlot", signalSlot);
     }
 
@@ -167,8 +172,7 @@ public final class MainActivity extends Activity {
         if (BarService.active) {
             stopService(s);
         } else if (!Settings.canDrawOverlays(this)) {
-            page = 4;
-            render();
+            navigate(MenuPage.SETTINGS);
             overlay();
             return;
         } else {
@@ -201,6 +205,12 @@ public final class MainActivity extends Activity {
         state.setText(getString(R.string.status_text, style + (on ? "运行中" : "已关闭"), battery));
     }
 
+    private void navigate(MenuPage destination) {
+        page = destination;
+        scroll.scrollTo(0, 0);
+        render();
+    }
+
     private void render() {
         updateTitle();
         demo = null;
@@ -210,28 +220,40 @@ public final class MainActivity extends Activity {
         signalEvents = null;
         latest = null;
         tabs.removeAllViews();
-        String[] names = {"样式", "布局", "状态栏", "信号", "权限"};
-        for (int i = 0; i < names.length; i++) {
-            final int pos = i;
-            tabs.addView(
-                    button(
-                            names[i],
-                            i == page ? WHITE : 0,
-                            i == page ? INK : MUTED,
-                            () -> {
-                                page = pos;
-                                scroll.scrollTo(0, 0);
-                                render();
-                            }),
-                    weight());
+        for (MenuPage tab : MenuPage.TABS) {
+            boolean selected = page.tab() == tab;
+            TextView item = button(tab.title, selected ? WHITE : 0, selected ? INK : MUTED,
+                    () -> navigate(tab));
+            item.setSelected(selected);
+            tabs.addView(item, weight());
         }
         int savedY = scroll.getScrollY();
         body.removeAllViews();
-        if (page == 0) ringControls();
-        else if (page == 1) layoutControls();
-        else if (page == 2) stripControls();
-        else if (page == 3) signalControls();
-        else accessControls();
+        boolean detail = page != page.tab();
+        if (handlingBack != detail) {
+            if (detail) getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_DEFAULT, backToSettings);
+            else getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backToSettings);
+            handlingBack = detail;
+        }
+        if (detail) {
+            space(body, 10);
+            LinearLayout header = row();
+            TextView back = button("‹  设置", SOFT, GREEN, () -> navigate(MenuPage.SETTINGS));
+            back.setContentDescription("返回设置");
+            header.addView(back);
+            spaceBetween(header);
+            header.addView(label(page.title, 18, INK, true), weight());
+            body.addView(header);
+        }
+        switch (page) {
+            case STYLE -> ringControls();
+            case LAYOUT -> layoutControls();
+            case SETTINGS -> settingsControls();
+            case SYSTEM_ICONS -> systemIconAccess();
+            case SIGNAL -> signalControls();
+            case RECOVERY -> recoveryControls();
+        }
         scroll.post(() -> scroll.scrollTo(0, savedY));
     }
 
@@ -332,7 +354,7 @@ public final class MainActivity extends Activity {
         slider(position, "距侧边", "compact_edge", 98, 0, 140, 1);
         toggleRow(position, "固定像素位置", "fixed");
         toggleRow(position, "勿扰时保持原位", "ignore_dnd");
-        hint(position, "默认轻微移位，居右时为勿扰图标留白。确认显示正常后，可在「状态栏」管理重复的原生图标。");
+        hint(position, "默认轻微移位，居右时为勿扰图标留白。确认显示正常后，可在「布局」管理重复的原生图标。");
     }
 
     private void requestSmart() {
@@ -378,11 +400,8 @@ public final class MainActivity extends Activity {
             });
             mode.addView(enabled, new LinearLayout.LayoutParams(-1, -2));
         } else {
-            mode.addView(button("授权管理系统图标", MINT, GREEN, () -> {
-                page = 4;
-                scroll.scrollTo(0, 0);
-                render();
-            }));
+            mode.addView(button("授权管理系统图标", MINT, GREEN,
+                    () -> navigate(MenuPage.SYSTEM_ICONS)));
         }
         samples = new LayoutPreview();
         mode.addView(samples, new LinearLayout.LayoutParams(-1, dp(58)));
@@ -406,6 +425,11 @@ public final class MainActivity extends Activity {
         left.addView(actions);
         hint(left, "通过 Shizuku 更改三星通知风格，下拉仍可查看通知。停用后保留此选择。");
 
+        if (!cfg.layout()) {
+            if (!cfg.compact()) legacyStrip();
+            nativeControls();
+            return;
+        }
         LinearLayout right = card("右侧 · 从左到右");
         hint(right, "长按手柄拖动，或点箭头调整顺序。关闭一项也会隐藏对应的原生图标。");
         var items = cfg.layoutOrder();
@@ -614,25 +638,6 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void stripControls() {
-        if (cfg.layout()) {
-            LinearLayout panel = card("正在使用自定义布局");
-            hint(panel, "原生图标由布局管理。关闭管理后恢复本页原有设置。");
-            panel.addView(button("调整布局", MINT, GREEN, () -> {
-                page = 1;
-                scroll.scrollTo(0, 0);
-                render();
-            }));
-            return;
-        }
-        if (!cfg.compact()) legacyStrip();
-        else {
-            LinearLayout info = card("三合一已选中");
-            hint(info, "前摄环和自定义指示栏已暂停，原配置保留。Wi-Fi 和移动网络的隐藏开关仅对当前样式生效。");
-        }
-        nativeControls();
-    }
-
     private void legacyStrip() {
         LinearLayout panel = card("自定义指示栏");
         toggleRow(panel, "显示指示栏", "strip");
@@ -690,48 +695,70 @@ public final class MainActivity extends Activity {
                 toggleRow(nativePanel, "隐藏" + Prefs.SOURCES[i], cfg.hideKey(Prefs.SLOTS[i]));
         } else {
             hint(nativePanel, "授权后可隐藏重复的原生图标。基础电量环与指示栏无需此权限。");
-            nativePanel.addView(
-                    button(
-                            "查看授权",
-                            MINT,
-                            GREEN,
-                            () -> {
-                                page = 4;
-                                scroll.scrollTo(0, 0);
-                                render();
-                            }));
+            nativePanel.addView(button("查看授权", MINT, GREEN, () -> navigate(MenuPage.SYSTEM_ICONS)));
         }
         if (!cfg.p.getStringSet("edited_slots", Collections.emptySet()).isEmpty()
-                && !BarService.active) hint(nativePanel, "有待还原的项目，请在权限页重新授权并执行恢复。");
+                && !BarService.active) hint(nativePanel, "有待还原的项目，请在「设置」中重新授权并执行恢复。");
     }
 
-    private void accessControls() {
-        LinearLayout floatPanel = card("悬浮窗");
+    private void settingsControls() {
+        LinearLayout permissions = card("应用权限");
         boolean overlay = Settings.canDrawOverlays(this);
-        hint(
-                floatPanel,
-                overlay ? "已允许。顶部的「启用」按钮可开启所选样式。" : "打开系统悬浮窗列表，找到 One UI Bar 并允许显示，再回来点启用。");
-        floatPanel.addView(button("打开悬浮窗设置", SOFT, GREEN, this::overlay));
-        if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
-                != PackageManager.PERMISSION_GRANTED) {
-            space(floatPanel, 8);
-            floatPanel.addView(
-                    button(
-                            "允许通知，提供快捷停用",
-                            SOFT,
-                            GREEN,
-                            () ->
-                                    requestPermissions(
-                                            new String[] {
-                                                android.Manifest.permission.POST_NOTIFICATIONS
-                                            },
-                                            8)));
+        settingsRow(permissions, "悬浮窗", overlay ? "已允许" : "启用前需要允许", this::overlay);
+        settingsRow(permissions, MenuPage.SYSTEM_ICONS.title, NativeIcons.allowed(this) ? "已授权" : "未授权",
+                () -> navigate(MenuPage.SYSTEM_ICONS));
+        boolean notices = checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                == PackageManager.PERMISSION_GRANTED;
+        settingsRow(permissions, "通知", notices ? "已允许" : "可选", () -> {
+            if (notices) startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()));
+            else requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 8);
+        });
+        boolean nearby = RowSignals.nearby(this);
+        settingsRow(permissions, "附近设备", nearby ? "已允许" : "可选", () -> {
+            if (nearby) startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:" + getPackageName())));
+            else requestPermissions(new String[]{android.Manifest.permission.BLUETOOTH_CONNECT}, 12);
+        });
+        hint(permissions, "允许通知后可从通知栏停用。附近设备权限用于显示蓝牙连接状态。");
+
+        LinearLayout tools = card("工具");
+        settingsRow(tools, MenuPage.SIGNAL.title, "强度与亮点", () -> navigate(MenuPage.SIGNAL));
+        settingsRow(tools, MenuPage.RECOVERY.title, "原生图标", () -> navigate(MenuPage.RECOVERY));
+        TextView version = label("One UI Bar  0.8.1    ·    本地运行，无联网权限", 12, MUTED, false);
+        version.setGravity(Gravity.CENTER);
+        space(body, 18);
+        body.addView(version);
+    }
+
+    private void settingsRow(LinearLayout group, String title, String summary, Runnable open) {
+        if (group.getChildCount() > 2) {
+            View divider = new View(this);
+            divider.setBackgroundColor(SOFT);
+            group.addView(divider, new LinearLayout.LayoutParams(-1, dp(1)));
         }
-        LinearLayout admin = card("管理系统图标");
+        LinearLayout line = row();
+        line.setMinimumHeight(dp(52));
+        line.addView(label(title, 15, INK, false), weight());
+        line.addView(label(summary, 13, GREEN, false));
+        spaceBetween(line);
+        TextView arrow = label("›", 22, MUTED, false);
+        arrow.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        line.addView(arrow);
+        line.setOnClickListener(v -> open.run());
+        line.setFocusable(true);
+        android.util.TypedValue background = new android.util.TypedValue();
+        getTheme().resolveAttribute(android.R.attr.selectableItemBackground, background, true);
+        line.setBackgroundResource(background.resourceId);
+        group.addView(line);
+    }
+
+    private void systemIconAccess() {
+        LinearLayout admin = card("写入安全设置");
         hint(
                 admin,
                 NativeIcons.allowed(this)
-                        ? "已获写入安全设置权限。可在「布局」管理右侧，或在「状态栏」单独隐藏原生图标。"
+                        ? "已授权。可在「布局」管理右侧图标，关闭管理后可单独隐藏原生图标。"
                         : "可选。仅在管理原生图标时使用。通过 Shizuku 为本应用授予写入安全设置权限，此权限会一直保留到撤销或卸载。");
         if (!NativeIcons.allowed(this)) {
             admin.addView(
@@ -761,7 +788,12 @@ public final class MainActivity extends Activity {
             cmd.setTextIsSelectable(true);
             admin.addView(cmd);
         }
-        LinearLayout recovery = card("停用与恢复");
+        if (NativeIcons.allowed(this))
+            admin.addView(button("前往布局", MINT, GREEN, () -> navigate(MenuPage.LAYOUT)));
+    }
+
+    private void recoveryControls() {
+        LinearLayout recovery = card("还原系统图标");
         hint(recovery, "卸载前请先停用。三星通知风格单独保留。若系统强行结束服务，重开应用即可尝试还原本应用隐藏的图标。");
         recovery.addView(
                 button(
@@ -788,7 +820,6 @@ public final class MainActivity extends Activity {
                                 render();
                             }));
         }
-        hint(recovery, "One UI Bar  0.8.0    ·    本地运行，无联网权限");
     }
 
     private void choose(LinearLayout host, String key, String[] names, int def) {
