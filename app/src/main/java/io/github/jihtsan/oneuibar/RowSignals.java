@@ -58,8 +58,9 @@ final class RowSignals {
     }
 
     // Keep a system indicator when its replacement was requested but registration failed.
-    Set<LayoutItem> keepNative(Prefs prefs) {
+    Set<LayoutItem> keepNative(Prefs prefs, boolean sleep) {
         var keep = EnumSet.noneOf(LayoutItem.class);
+        if (!sleep) keep.add(LayoutItem.SLEEP);
         if (vpn == null && prefs.shows(LayoutItem.VPN)) keep.add(LayoutItem.VPN);
         if (bluetooth == null && prefs.shows(LayoutItem.BLUETOOTH)) keep.add(LayoutItem.BLUETOOTH);
         if (hotspot == null && prefs.shows(LayoutItem.HOTSPOT)) keep.add(LayoutItem.HOTSPOT);
@@ -77,7 +78,7 @@ final class RowSignals {
                 Settings.Global.AIRPLANE_MODE_ON, 0) != 0;
     }
 
-    EnumSet<LayoutItem> visible(Prefs p, StripEvents events, boolean dnd) {
+    EnumSet<LayoutItem> visible(Prefs p, StripEvents events, boolean dnd, boolean sleep) {
         EnumSet<LayoutItem> active = EnumSet.noneOf(LayoutItem.class);
         for (var item : LayoutItem.values()) {
             if (!p.shows(item)) continue;
@@ -90,6 +91,7 @@ final class RowSignals {
                 case ALARM -> events.alarm;
                 case SOUND -> events.mode != android.media.AudioManager.RINGER_MODE_NORMAL;
                 case DND -> dnd;
+                case SLEEP -> sleep;
             };
             if (enabled) active.add(item);
         }
