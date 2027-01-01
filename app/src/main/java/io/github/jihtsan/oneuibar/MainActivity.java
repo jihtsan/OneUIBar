@@ -26,6 +26,7 @@ public final class MainActivity extends Activity {
     private LinearLayout root, tabs, body;
     private ScrollView scroll;
     private Preview demo;
+    private View samples;
     private TextView power, state;
     private int page, battery, temperature;
     private boolean charging;
@@ -45,7 +46,7 @@ public final class MainActivity extends Activity {
                                     WindowInsets.Type.systemBars()
                                             | WindowInsets.Type.displayCutout());
                     int top = gap.top + dp(12);
-                    if (BarService.active && cfg.on("strip")) {
+                    if (BarService.active && !cfg.compact() && cfg.on("strip")) {
                         top = Math.max(top, dp(cfg.number("top", 58) + cfg.number("text", 12) + 6));
                     }
                     v.setPadding(gap.left + dp(17), top, gap.right + dp(17), gap.bottom);
@@ -96,7 +97,8 @@ public final class MainActivity extends Activity {
                                     now.getIntExtra(BatteryManager.EXTRA_LEVEL, 0),
                                     now.getIntExtra(BatteryManager.EXTRA_SCALE, 100));
                     temperature = now.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1);
-                    charging = now.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0;
+                    charging = now.getIntExtra(BatteryManager.EXTRA_STATUS, 0)
+                            == BatteryManager.BATTERY_STATUS_CHARGING;
                     updateTitle();
                     if (demo != null) demo.invalidate();
                 }
@@ -161,14 +163,16 @@ public final class MainActivity extends Activity {
         power.setText(on ? "停用" : "启用");
         setColor(power, on ? MINT : GREEN, on ? GREEN : WHITE);
         root.requestApplyInsets();
-        state.setText(getString(R.string.status_text, on ? "电量环运行中" : "电量环已关闭", battery));
+        String style = cfg.compact() ? "三合一" : "前摄环";
+        state.setText(getString(R.string.status_text, style + (on ? "运行中" : "已关闭"), battery));
     }
 
     private void render() {
         updateTitle();
         demo = null;
+        samples = null;
         tabs.removeAllViews();
-        String[] names = {"电量环", "状态栏", "权限"};
+        String[] names = {"样式", "状态栏", "权限"};
         for (int i = 0; i < names.length; i++) {
             final int pos = i;
             tabs.addView(
@@ -192,6 +196,16 @@ public final class MainActivity extends Activity {
     }
 
     private void ringControls() {
+        LinearLayout styles = card("指示器样式");
+        choose(styles, "style", new String[] {"前摄电量环", "三合一"}, 0);
+        if (cfg.compact()) compactControls();
+        else cameraControls();
+        LinearLayout behavior = card("显示条件");
+        toggleRow(behavior, "全屏应用中隐藏", "fullscreen");
+        toggleRow(behavior, "横屏时隐藏", "landscape");
+    }
+
+    private void cameraControls() {
         space(body, 14);
         demo = new Preview();
         body.addView(demo, new LinearLayout.LayoutParams(-1, dp(141)));
@@ -245,13 +259,38 @@ public final class MainActivity extends Activity {
         colors.addView(palette);
         space(colors, 13);
         choose(colors, "anim", Prefs.MOTIONS, 0);
-        hint(colors, "预览会演示充电动画。实际圆环仅在接入电源时播放，电量低于或等于 15% 且未充电时变为珊瑚红。");
-        LinearLayout behavior = card("显示条件");
-        toggleRow(behavior, "全屏应用中隐藏", "fullscreen");
-        toggleRow(behavior, "横屏时隐藏", "landscape");
+        hint(colors, "预览会演示充电动画。实际圆环仅在充电时播放，电量低于或等于 15% 且未充电时变为珊瑚红。");
+    }
+
+    private void compactControls() {
+        space(body, 12);
+        samples = new CompactPreview();
+        body.addView(samples, new LinearLayout.LayoutParams(-1, dp(110)));
+        LinearLayout style = card("三合一显示");
+        hint(style, "外弧表示电量，底部四点表示默认数据卡信号。中间优先显示 Wi-Fi，其次是移动网络类型，均不可用时显示电量。");
+        choose(style, "ink", new String[] {"随系统", "白色", "黑色"}, 0);
+        toggleRow(style, "始终显示电量数字", "digits");
+        hint(style, "20% 及以下自动显示数字。充电或充满时变绿，低电变红，省电变黄。自动颜色跟随系统深浅主题。");
+        LinearLayout position = card("位置与大小");
+        choose(position, "compact_side", new String[] {"居左", "居右"}, 1);
+        slider(position, "图标大小", "compact_size", 32, 22, 44, 1);
+        slider(position, "中心距顶部", "compact_top", 22, 11, 86, 1);
+        slider(position, "距侧边", "compact_edge", 98, 0, 140, 1);
+        toggleRow(position, "固定像素位置", "fixed");
+        toggleRow(position, "勿扰时保持原位", "ignore_dnd");
+        hint(position, "默认轻微移位，居右时为勿扰图标留白。确认显示正常后，可在「状态栏」管理重复的原生图标。");
     }
 
     private void stripControls() {
+        if (!cfg.compact()) legacyStrip();
+        else {
+            LinearLayout info = card("三合一已选中");
+            hint(info, "前摄环和自定义指示栏已暂停，原配置保留。Wi-Fi 和移动网络的隐藏开关仅对当前样式生效。");
+        }
+        nativeControls();
+    }
+
+    private void legacyStrip() {
         LinearLayout panel = card("自定义指示栏");
         toggleRow(panel, "显示指示栏", "strip");
         hint(panel, "可在状态栏旁或下方显示。调整上边距避免重叠。原生通知、隐私指示与系统交互保持原样。");
@@ -298,11 +337,14 @@ public final class MainActivity extends Activity {
             items.addView(line);
             space(items, 4);
         }
+    }
+
+    private void nativeControls() {
         LinearLayout nativePanel = card("One UI 原生图标");
         if (NativeIcons.allowed(this)) {
             hint(nativePanel, "勾选后，运行期间隐藏相应的系统图标。各机型可隐藏项不同，先确认替代指示正常。停用时还原本应用更改的项目。");
             for (int i = 0; i < Prefs.SLOTS.length; i++)
-                toggleRow(nativePanel, "隐藏" + Prefs.SOURCES[i], "hide_" + Prefs.SLOTS[i]);
+                toggleRow(nativePanel, "隐藏" + Prefs.SOURCES[i], cfg.hideKey(Prefs.SLOTS[i]));
         } else {
             hint(nativePanel, "授权后可隐藏重复的原生图标。基础电量环与指示栏无需此权限。");
             nativePanel.addView(
@@ -325,7 +367,7 @@ public final class MainActivity extends Activity {
         boolean overlay = Settings.canDrawOverlays(this);
         hint(
                 floatPanel,
-                overlay ? "已允许。顶部的「启用」按钮可开启电量环。" : "打开系统悬浮窗列表，找到 One UI Bar 并允许显示，再回来点启用。");
+                overlay ? "已允许。顶部的「启用」按钮可开启所选样式。" : "打开系统悬浮窗列表，找到 One UI Bar 并允许显示，再回来点启用。");
         floatPanel.addView(button("打开悬浮窗设置", SOFT, GREEN, this::overlay));
         if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
                 != PackageManager.PERMISSION_GRANTED) {
@@ -405,7 +447,7 @@ public final class MainActivity extends Activity {
                                 render();
                             }));
         }
-        hint(recovery, "One UI Bar  0.1.0    ·    本地运行，无联网权限");
+        hint(recovery, "One UI Bar  0.2.0    ·    本地运行，无联网权限");
     }
 
     private void choose(LinearLayout host, String key, String[] names, int def) {
@@ -444,6 +486,7 @@ public final class MainActivity extends Activity {
         seek.setContentDescription(title);
         IntConsumer apply =
                 value -> {
+                    if (samples != null) samples.invalidate();
                     amount.setText(
                             String.format(
                                     Locale.ROOT,
@@ -487,6 +530,7 @@ public final class MainActivity extends Activity {
         control.setOnCheckedChangeListener(
                 (v, b) -> {
                     cfg.set(key, b);
+                    if (samples != null) samples.invalidate();
                     if (key.equals("strip")) root.requestApplyInsets();
                 });
         line.addView(label(name, 15, INK, false), weight());
@@ -494,6 +538,38 @@ public final class MainActivity extends Activity {
         line.setOnClickListener(v -> control.toggle());
         line.setMinimumHeight(dp(47));
         host.addView(line);
+    }
+
+    private final class CompactPreview extends View {
+        private final CompactGlyph glyph = new CompactGlyph();
+        private final Paint label = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final CompactState[] states = {
+            new CompactState(73, BatteryManager.BATTERY_STATUS_DISCHARGING, false, 3, 3, "4G"),
+            new CompactState(58, BatteryManager.BATTERY_STATUS_CHARGING, false, -1, 4, "5G"),
+            new CompactState(16, BatteryManager.BATTERY_STATUS_DISCHARGING, false, 2, 2, "")
+        };
+        private final String[] names = {"无线网络", "充电中", "低电量"};
+
+        CompactPreview() {
+            super(MainActivity.this);
+            setContentDescription("三合一示例，模拟无线网络、5G 充电和低电量");
+            label.setTextAlign(Paint.Align.CENTER);
+            label.setTextSize(dp(12));
+            int ink = cfg.compactInk(getResources().getConfiguration().isNightModeActive());
+            label.setColor(ink == Color.BLACK ? INK : MINT);
+            setBackground(pill(ink == Color.BLACK ? 0xffdfede7 : 0xff123e38, 23));
+        }
+
+        @Override
+        protected void onDraw(Canvas c) {
+            int ink = cfg.compactInk(getResources().getConfiguration().isNightModeActive());
+            float size = Math.min(dp(cfg.number("compact_size", 32)) * 1.55f, getWidth() / 4f);
+            for (int i = 0; i < states.length; i++) {
+                float x = getWidth() * (i + .5f) / states.length;
+                glyph.draw(c, x, dp(44), size, states[i], cfg.on("digits"), ink);
+                c.drawText(names[i], x, dp(93), label);
+            }
+        }
     }
 
     private final class Preview extends View {
@@ -539,7 +615,7 @@ public final class MainActivity extends Activity {
             pen.setTextSize(dp(13));
             pen.setColor(0xffb5e9d8);
             c.drawText(
-                    (charging ? "已接入电源" : "使用电池")
+                    (charging ? "正在充电" : "未在充电")
                             + (temperature >= 0 ? "   " + temperature / 10f + "°C" : ""),
                     dp(21),
                     h + dp(36),

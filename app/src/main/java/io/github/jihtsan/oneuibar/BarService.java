@@ -24,7 +24,7 @@ public final class BarService extends Service {
             (p, k) -> {
                 if (k != null && k.equals("edited_slots")) return;
                 if (indicator != null) {
-                    if (k != null && k.startsWith("hide_") && !NativeIcons.sync(this, true))
+                    if (k != null && (k.startsWith("hide_") || k.equals("style")) && !NativeIcons.sync(this, true))
                         android.widget.Toast.makeText(
                                         this, "图标设置失败，请检查授权", android.widget.Toast.LENGTH_LONG)
                                 .show();
@@ -42,8 +42,8 @@ public final class BarService extends Service {
                                         intent.getIntExtra(BatteryManager.EXTRA_LEVEL, 0),
                                         intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100));
                         indicator.temp = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1);
-                        indicator.plugged =
-                                intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0;
+                        indicator.status = intent.getIntExtra(BatteryManager.EXTRA_STATUS,
+                                BatteryManager.BATTERY_STATUS_UNKNOWN);
                     }
                     indicator.refresh();
                 }
@@ -61,7 +61,7 @@ public final class BarService extends Service {
         manager = getSystemService(WindowManager.class);
         NotificationManager notices = getSystemService(NotificationManager.class);
         notices.createNotificationChannel(
-                new NotificationChannel(CHANNEL, "前摄电量环", NotificationManager.IMPORTANCE_LOW));
+                new NotificationChannel(CHANNEL, "状态指示器", NotificationManager.IMPORTANCE_LOW));
         int behavior = PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT;
         PendingIntent open =
                 PendingIntent.getActivity(this, 11, new Intent(this, MainActivity.class), behavior);
@@ -71,7 +71,7 @@ public final class BarService extends Service {
         Notification n =
                 new Notification.Builder(this, CHANNEL)
                         .setContentTitle("One UI Bar")
-                        .setContentText("电量环正在显示 · 点按校准")
+                        .setContentText("状态指示器运行中 · 点按设置")
                         .setSmallIcon(R.drawable.small)
                         .setOngoing(true)
                         .setContentIntent(open)
@@ -112,6 +112,10 @@ public final class BarService extends Service {
                         Intent.ACTION_SCREEN_ON,
                         Intent.ACTION_SCREEN_OFF,
                         Intent.ACTION_TIME_TICK,
+                        PowerManager.ACTION_POWER_SAVE_MODE_CHANGED,
+                        NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED,
+                        android.telephony.SubscriptionManager.ACTION_DEFAULT_SUBSCRIPTION_CHANGED,
+                        Intent.ACTION_AIRPLANE_MODE_CHANGED,
                         Intent.ACTION_CONFIGURATION_CHANGED,
                         Intent.ACTION_USER_PRESENT)) filter.addAction(action);
         registerReceiver(events, filter, RECEIVER_NOT_EXPORTED);
@@ -151,8 +155,10 @@ public final class BarService extends Service {
         if (registered) unregisterReceiver(events);
         if (prefs != null) prefs.p.unregisterOnSharedPreferenceChangeListener(changes);
         NativeIcons.sync(this, false);
-        if (indicator != null && indicator.isAttachedToWindow())
-            manager.removeViewImmediate(indicator);
+        if (indicator != null) {
+            indicator.radios.stop();
+            if (indicator.isAttachedToWindow()) manager.removeViewImmediate(indicator);
+        }
         indicator = null;
         super.onDestroy();
     }
@@ -167,7 +173,11 @@ public final class BarService extends Service {
         final Ring ring = new Ring();
         final StatusStrip strip = new StatusStrip(BarService.this);
         private int level, temp = -1;
-        private boolean plugged, enabled;
+        private int status = BatteryManager.BATTERY_STATUS_UNKNOWN;
+        private boolean enabled;
+        private final CompactGlyph glyph = new CompactGlyph();
+        private final RadioMonitor radios = new RadioMonitor(BarService.this, this::invalidate);
+        private boolean saving, dnd;
         private float cx, cy;
         private final Runnable update = this::refresh;
 
@@ -208,6 +218,16 @@ public final class BarService extends Service {
                             && (!prefs.on("fullscreen")
                                     || insets == null
                                     || insets.isVisible(WindowInsets.Type.statusBars()));
+            if (enabled && prefs.compact()) {
+                saving = getSystemService(PowerManager.class).isPowerSaveMode();
+                int filter = getSystemService(NotificationManager.class).getCurrentInterruptionFilter();
+                dnd = filter != NotificationManager.INTERRUPTION_FILTER_ALL
+                        && filter != NotificationManager.INTERRUPTION_FILTER_UNKNOWN;
+                radios.start();
+                invalidate();
+                return;
+            }
+            radios.stop();
             float x = getWidth() / 2f, y = dp * 20;
             DisplayCutout cutout =
                     manager.getCurrentWindowMetrics().getWindowInsets().getDisplayCutout();
@@ -234,6 +254,18 @@ public final class BarService extends Service {
         @Override
         protected void onDraw(Canvas c) {
             if (!enabled) return;
+            if (prefs.compact()) {
+                float size = prefs.number("compact_size", 32);
+                Geometry.Center center = CompactState.place(getWidth() / dp, getHeight() / dp,
+                        size, prefs.number("compact_edge", 98), prefs.number("compact_top", 22),
+                        prefs.number("compact_side", 1) == 1, dnd && !prefs.on("ignore_dnd"),
+                        prefs.on("fixed") ? -1 : SystemClock.elapsedRealtime() / 60000);
+                glyph.draw(c, center.x() * dp, center.y() * dp, size * dp,
+                        radios.snapshot(level, status, saving), prefs.on("digits"),
+                        prefs.compactInk(getResources().getConfiguration().isNightModeActive()));
+                return;
+            }
+            boolean charging = status == BatteryManager.BATTERY_STATUS_CHARGING;
             float r = prefs.radius() * dp / 4;
             ring.draw(
                     c,
@@ -243,10 +275,10 @@ public final class BarService extends Service {
                     prefs.stroke() * dp / 4,
                     prefs.accent(),
                     level,
-                    plugged,
+                    charging,
                     prefs.number("anim", 0));
             if (prefs.on("strip")) strip.paint(c, prefs, dp, cy, r);
-            if (plugged && prefs.number("anim", 0) != 2) postInvalidateDelayed(42);
+            if (charging && prefs.number("anim", 0) != 2) postInvalidateDelayed(42);
         }
     }
 }
