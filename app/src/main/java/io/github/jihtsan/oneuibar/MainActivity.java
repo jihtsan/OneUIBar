@@ -11,6 +11,8 @@ import android.provider.Settings;
 import android.view.*;
 import android.widget.*;
 
+import rikka.shizuku.Shizuku;
+
 import java.util.*;
 import java.util.function.*;
 
@@ -27,7 +29,13 @@ public final class MainActivity extends Activity {
     private ScrollView scroll;
     private Preview demo;
     private View samples;
-    private TextView power, state;
+    private TextView power, state, smartStatus, smartButton;
+    private final Runnable refreshSmart = new Runnable() {
+        @Override public void run() {
+            showSmartStatus();
+            main.postDelayed(this, 1000);
+        }
+    };
     private int page, battery, temperature;
     private boolean charging;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -107,6 +115,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onStart() {
         super.onStart();
+        main.post(refreshSmart);
         registerReceiver(
                 batteryListener,
                 new IntentFilter(Intent.ACTION_BATTERY_CHANGED),
@@ -115,6 +124,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onStop() {
+        main.removeCallbacks(refreshSmart);
         unregisterReceiver(batteryListener);
         super.onStop();
     }
@@ -171,6 +181,7 @@ public final class MainActivity extends Activity {
         updateTitle();
         demo = null;
         samples = null;
+        smartStatus = smartButton = null;
         tabs.removeAllViews();
         String[] names = {"样式", "状态栏", "权限"};
         for (int i = 0; i < names.length; i++) {
@@ -268,9 +279,18 @@ public final class MainActivity extends Activity {
         body.addView(samples, new LinearLayout.LayoutParams(-1, dp(110)));
         LinearLayout style = card("三合一显示");
         hint(style, "外弧表示电量，底部四点表示默认数据卡信号。中间优先显示 Wi-Fi，其次是移动网络类型，均不可用时显示电量。");
-        choose(style, "ink", new String[] {"随系统", "白色", "黑色"}, 0);
+        choose(style, "ink", new String[] {"智能动态", "白色", "黑色", "随系统"}, 0);
+        if (cfg.smart()) {
+            smartStatus = label("", 13, GREEN, false);
+            smartStatus.setPadding(0, dp(10), 0, dp(7));
+            style.addView(smartStatus);
+            smartButton = button("授权 Shizuku 智能动态", MINT, GREEN, this::requestSmart);
+            style.addView(smartButton);
+            hint(style, "通过 Shizuku 读取系统状态栏明暗，不截屏。断开或无法读取时跟随系统深浅主题。");
+            showSmartStatus();
+        }
         toggleRow(style, "始终显示电量数字", "digits");
-        hint(style, "20% 及以下自动显示数字。充电或充满时变绿，低电变红，省电变黄。自动颜色跟随系统深浅主题。");
+        hint(style, "20% 及以下自动显示数字。充电或充满时变绿，低电变红，省电变黄。");
         LinearLayout position = card("位置与大小");
         choose(position, "compact_side", new String[] {"居左", "居右"}, 1);
         slider(position, "图标大小", "compact_size", 32, 22, 44, 1);
@@ -279,6 +299,33 @@ public final class MainActivity extends Activity {
         toggleRow(position, "固定像素位置", "fixed");
         toggleRow(position, "勿扰时保持原位", "ignore_dnd");
         hint(position, "默认轻微移位，居右时为勿扰图标留白。确认显示正常后，可在「状态栏」管理重复的原生图标。");
+    }
+
+    private void requestSmart() {
+        try {
+            if (Shizuku.pingBinder()) Shizuku.requestPermission(DynamicInk.REQUEST);
+            else message("请先启动 Shizuku，再返回授权");
+        } catch (RuntimeException unavailable) {
+            message("请在 Shizuku 的授权管理中允许 One UI Bar");
+        }
+    }
+
+    private void showSmartStatus() {
+        if (smartStatus == null) return;
+        boolean allowed = DynamicInk.allowed();
+        smartButton.setVisibility(allowed ? View.GONE : View.VISIBLE);
+        String status;
+        if (!allowed) status = "Shizuku 未连接或未授权 · 暂随系统";
+        else if (!BarService.active) status = "已授权 · 启用后跟随状态栏";
+        else status = switch (BarService.detectedInk) {
+            case StatusAppearance.WHITE -> "正在跟随状态栏 · 白色";
+            case StatusAppearance.BLACK -> "正在跟随状态栏 · 黑色";
+            default -> "等待状态栏明暗信息 · 暂随系统";
+        };
+        if (!status.contentEquals(smartStatus.getText())) {
+            smartStatus.setText(status);
+            if (samples != null) samples.invalidate();
+        }
     }
 
     private void stripControls() {
@@ -447,7 +494,7 @@ public final class MainActivity extends Activity {
                                 render();
                             }));
         }
-        hint(recovery, "One UI Bar  0.2.0    ·    本地运行，无联网权限");
+        hint(recovery, "One UI Bar  0.3.0    ·    本地运行，无联网权限");
     }
 
     private void choose(LinearLayout host, String key, String[] names, int def) {
@@ -465,6 +512,10 @@ public final class MainActivity extends Activity {
                                 render();
                             }),
                     weight());
+            if (names.length == 4) {
+                TextView option = (TextView) line.getChildAt(line.getChildCount() - 1);
+                option.setPadding(dp(2), dp(7), dp(2), dp(7));
+            }
             if (i + 1 < names.length)
                 line.addView(new View(this), new LinearLayout.LayoutParams(dp(5), 1));
         }
@@ -555,14 +606,23 @@ public final class MainActivity extends Activity {
             setContentDescription("三合一示例，模拟无线网络、5G 充电和低电量");
             label.setTextAlign(Paint.Align.CENTER);
             label.setTextSize(dp(12));
+            setPreviewInk();
+        }
+
+        private int previousInk;
+
+        private int setPreviewInk() {
             int ink = cfg.compactInk(getResources().getConfiguration().isNightModeActive());
+            if (ink == previousInk) return ink;
+            previousInk = ink;
             label.setColor(ink == Color.BLACK ? INK : MINT);
             setBackground(pill(ink == Color.BLACK ? 0xffdfede7 : 0xff123e38, 23));
+            return ink;
         }
 
         @Override
         protected void onDraw(Canvas c) {
-            int ink = cfg.compactInk(getResources().getConfiguration().isNightModeActive());
+            int ink = setPreviewInk();
             float size = Math.min(dp(cfg.number("compact_size", 32)) * 1.55f, getWidth() / 4f);
             for (int i = 0; i < states.length; i++) {
                 float x = getWidth() * (i + .5f) / states.length;

@@ -15,6 +15,7 @@ import java.util.List;
 public final class BarService extends Service {
     private static final String CHANNEL = "one-ui-bar", STOP = "stop";
     static boolean active;
+    static int detectedInk = StatusAppearance.UNKNOWN;
     private Prefs prefs;
     private WindowManager manager;
     private Indicator indicator;
@@ -156,6 +157,7 @@ public final class BarService extends Service {
         if (prefs != null) prefs.p.unregisterOnSharedPreferenceChangeListener(changes);
         NativeIcons.sync(this, false);
         if (indicator != null) {
+            indicator.appearance.dispose();
             indicator.radios.stop();
             if (indicator.isAttachedToWindow()) manager.removeViewImmediate(indicator);
         }
@@ -178,6 +180,11 @@ public final class BarService extends Service {
         private final CompactGlyph glyph = new CompactGlyph();
         private final RadioMonitor radios = new RadioMonitor(BarService.this, this::invalidate);
         private boolean saving, dnd;
+        private final DynamicInk appearance = new DynamicInk(BarService.this, ink -> {
+            if (detectedInk == ink) return;
+            detectedInk = ink;
+            invalidate();
+        });
         private float cx, cy;
         private final Runnable update = this::refresh;
 
@@ -218,11 +225,16 @@ public final class BarService extends Service {
                             && (!prefs.on("fullscreen")
                                     || insets == null
                                     || insets.isVisible(WindowInsets.Type.statusBars()));
+            if (!enabled || !prefs.compact() || !prefs.smart()) appearance.hide();
             if (enabled && prefs.compact()) {
                 saving = getSystemService(PowerManager.class).isPowerSaveMode();
                 int filter = getSystemService(NotificationManager.class).getCurrentInterruptionFilter();
                 dnd = filter != NotificationManager.INTERRUPTION_FILTER_ALL
                         && filter != NotificationManager.INTERRUPTION_FILTER_UNKNOWN;
+                if (prefs.smart()) {
+                    Geometry.Center point = compactCenter();
+                    appearance.show(Math.round(point.x() * dp), Math.round(point.y() * dp));
+                }
                 radios.start();
                 invalidate();
                 return;
@@ -251,15 +263,19 @@ public final class BarService extends Service {
             invalidate();
         }
 
+        private Geometry.Center compactCenter() {
+            return CompactState.place(getWidth() / dp, getHeight() / dp,
+                    prefs.number("compact_size", 32), prefs.number("compact_edge", 98), prefs.number("compact_top", 22),
+                    prefs.number("compact_side", 1) == 1, dnd && !prefs.on("ignore_dnd"),
+                    prefs.on("fixed") ? -1 : SystemClock.elapsedRealtime() / 60000);
+        }
+
         @Override
         protected void onDraw(Canvas c) {
             if (!enabled) return;
             if (prefs.compact()) {
                 float size = prefs.number("compact_size", 32);
-                Geometry.Center center = CompactState.place(getWidth() / dp, getHeight() / dp,
-                        size, prefs.number("compact_edge", 98), prefs.number("compact_top", 22),
-                        prefs.number("compact_side", 1) == 1, dnd && !prefs.on("ignore_dnd"),
-                        prefs.on("fixed") ? -1 : SystemClock.elapsedRealtime() / 60000);
+                Geometry.Center center = compactCenter();
                 glyph.draw(c, center.x() * dp, center.y() * dp, size * dp,
                         radios.snapshot(level, status, saving), prefs.on("digits"),
                         prefs.compactInk(getResources().getConfiguration().isNightModeActive()));
