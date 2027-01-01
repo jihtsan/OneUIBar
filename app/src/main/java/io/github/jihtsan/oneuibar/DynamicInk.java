@@ -29,11 +29,17 @@ final class DynamicInk {
     private boolean active;
     private Link link;
     private int x, y;
+    private int events, reads, failures;
+
+    String diagnostics() {
+        return "appearance: visible=" + active + " listening=" + (link != null && link.listening)
+                + " events=" + events + " reads=" + reads + " failures=" + failures;
+    }
 
     DynamicInk(BarService owner, IntConsumer update) {
         this.update = update;
         args = new Shizuku.UserServiceArgs(new ComponentName(owner, AppearanceWorker.class))
-                .daemon(false).processNameSuffix("appearance").version(1);
+                .daemon(false).processNameSuffix("appearance").version(2);
     }
 
     static boolean allowed() {
@@ -46,9 +52,14 @@ final class DynamicInk {
     }
 
     void show(int x, int y) {
+        boolean moved = this.x != x || this.y != y;
         this.x = x;
         this.y = y;
-        if (active) return;
+        if (active) {
+            if (moved && link != null) link.request();
+            return;
+        }
+        failures = 0;
         active = true;
         Shizuku.addBinderDeadListener(lost, main);
         Shizuku.addRequestPermissionResultListener(permission, main);
@@ -95,21 +106,51 @@ final class DynamicInk {
 
     private void reconnect() {
         release();
-        if (active) main.postDelayed(this::connect, 5000);
+        // A broken or unsupported stream must not turn into an endless retry loop.
+        if (active && ++failures <= 3) main.postDelayed(this::connect, 2000L * failures);
     }
 
     private final class Link implements ServiceConnection {
         private IAppearance service;
+        private boolean listening;
+        private final AppearanceEvents.Gate gate = new AppearanceEvents.Gate();
         private final Runnable timeout = () -> {
             if (link == this) reconnect();
+        };
+        private final IAppearanceEvents callback = new IAppearanceEvents.Stub() {
+            @Override public void attributesChanged() {
+                main.post(() -> {
+                    if (link != Link.this) return;
+                    events++;
+                    request();
+                });
+            }
+
+            @Override public void streamClosed() {
+                main.post(timeout);
+            }
         };
 
         @Override
         public void onServiceConnected(ComponentName name, IBinder binder) {
             if (link != this || service != null) return;
-            main.removeCallbacks(timeout);
             service = IAppearance.Stub.asInterface(binder);
-            sample();
+            reader.execute(() -> {
+                try {
+                    if (!service.listen(callback)) {
+                        main.post(timeout);
+                        return;
+                    }
+                    main.post(() -> {
+                        if (link != this) return;
+                        main.removeCallbacks(timeout);
+                        listening = true;
+                        request();
+                    });
+                } catch (RemoteException | RuntimeException unavailable) {
+                    main.post(timeout);
+                }
+            });
         }
 
         @Override
@@ -117,8 +158,14 @@ final class DynamicInk {
             if (link == this) reconnect();
         }
 
+        private void request() {
+            if (listening && gate.request()) main.postDelayed(this::sample, 80);
+        }
+
         private void sample() {
             if (link != this) return;
+            gate.begin();
+            reads++;
             int px = x, py = y;
             reader.execute(() -> {
                 try {
@@ -126,7 +173,7 @@ final class DynamicInk {
                     main.post(() -> {
                         if (link != this) return;
                         if (px == x && py == y) update.accept(result);
-                        main.postDelayed(this::sample, result == StatusAppearance.UNKNOWN ? 3000 : 650);
+                        if (gate.finish()) request();
                     });
                 } catch (RemoteException | RuntimeException unavailable) {
                     main.post(timeout);
