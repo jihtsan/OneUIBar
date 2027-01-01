@@ -42,6 +42,18 @@ final class Prefs {
                 ? "hide_compact_" + slot : "hide_" + slot;
     }
 
+    boolean layout() {
+        return compact() && on("layout");
+    }
+
+    boolean shows(LayoutItem item) {
+        return p.getBoolean(item.key(), item.defaultOn);
+    }
+
+    java.util.List<LayoutItem> layoutOrder() {
+        return LayoutItem.order(p.getString("row_order", ""));
+    }
+
     boolean smart() {
         return number("ink", 0) == 0;
     }

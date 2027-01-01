@@ -31,11 +31,17 @@ final class NativeIcons {
         }
     }
 
-    static boolean sync(Context c, boolean active) {
+    static boolean restore(Context c) {
+        return sync(c, false, Set.of());
+    }
+
+    static boolean sync(Context c, boolean active, Set<LayoutItem> keepNative) {
         Prefs cfg = new Prefs(c);
         Set<String> owned = cfg.p.getStringSet(OWNED, Collections.emptySet());
         Set<String> wanted = new LinkedHashSet<>();
-        if (active)
+        if (active && cfg.layout()) {
+            wanted = LayoutItem.managedSlots(keepNative);
+        } else if (active)
             for (String slot : Prefs.SLOTS) {
                 if (cfg.on(cfg.hideKey(slot))) wanted.add(slot);
             }

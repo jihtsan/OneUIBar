@@ -88,7 +88,7 @@ public final class MainActivity extends Activity {
         scroll.setVerticalScrollBarEnabled(false);
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(root);
-        if (!BarService.active) NativeIcons.sync(this, false);
+        if (!BarService.active) NativeIcons.restore(this);
         render();
     }
 
@@ -162,7 +162,7 @@ public final class MainActivity extends Activity {
         if (BarService.active) {
             stopService(s);
         } else if (!Settings.canDrawOverlays(this)) {
-            page = 2;
+            page = 3;
             render();
             overlay();
             return;
@@ -192,7 +192,7 @@ public final class MainActivity extends Activity {
         power.setText(on ? "停用" : "启用");
         setColor(power, on ? MINT : GREEN, on ? GREEN : WHITE);
         root.requestApplyInsets();
-        String style = cfg.compact() ? "三合一" : "前摄环";
+        String style = cfg.layout() ? "自定义布局" : cfg.compact() ? "三合一" : "前摄环";
         state.setText(getString(R.string.status_text, style + (on ? "运行中" : "已关闭"), battery));
     }
 
@@ -202,7 +202,7 @@ public final class MainActivity extends Activity {
         samples = null;
         smartStatus = smartButton = null;
         tabs.removeAllViews();
-        String[] names = {"样式", "状态栏", "权限"};
+        String[] names = {"样式", "布局", "状态栏", "权限"};
         for (int i = 0; i < names.length; i++) {
             final int pos = i;
             tabs.addView(
@@ -220,7 +220,8 @@ public final class MainActivity extends Activity {
         int savedY = scroll.getScrollY();
         body.removeAllViews();
         if (page == 0) ringControls();
-        else if (page == 1) stripControls();
+        else if (page == 1) layoutControls();
+        else if (page == 2) stripControls();
         else accessControls();
         scroll.post(() -> scroll.scrollTo(0, savedY));
     }
@@ -311,6 +312,11 @@ public final class MainActivity extends Activity {
         toggleRow(style, "始终显示电量数字", "digits");
         hint(style, "20% 及以下自动显示数字。充电或充满时变绿，低电变红，省电变黄。");
         LinearLayout position = card("位置与大小");
+        if (cfg.layout()) {
+            toggleRow(position, "固定像素位置", "fixed");
+            hint(position, "右侧图标由「布局」管理，可在那里调整顺序、尺寸及位置。");
+            return;
+        }
         choose(position, "compact_side", new String[] {"居左", "居右"}, 1);
         slider(position, "图标大小", "compact_size", 32, 22, 44, 1);
         slider(position, "中心距顶部", "compact_top", 22, 11, 86, 1);
@@ -347,7 +353,168 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void layoutControls() {
+        LinearLayout mode = card("布局管理");
+        if (NativeIcons.allowed(this)) {
+            Switch enabled = new Switch(this);
+            enabled.setText("管理右侧图标");
+            enabled.setTextColor(INK);
+            enabled.setChecked(cfg.layout());
+            enabled.setMinimumHeight(dp(44));
+            enabled.setOnCheckedChangeListener((v, on) -> {
+                var edit = cfg.p.edit().putBoolean("layout", on);
+                if (on) edit.putInt("style", 1);
+                edit.apply();
+                render();
+            });
+            mode.addView(enabled, new LinearLayout.LayoutParams(-1, -2));
+        } else {
+            mode.addView(button("授权管理系统图标", MINT, GREEN, () -> {
+                page = 3;
+                scroll.scrollTo(0, 0);
+                render();
+            }));
+        }
+        samples = new LayoutPreview();
+        mode.addView(samples, new LinearLayout.LayoutParams(-1, dp(58)));
+        hint(mode, cfg.layout() ? "上图为示例。实际只显示生效中的状态。关闭管理后恢复原来的三合一设置。"
+                : "开启后切换到三合一样式，替换右侧对应的原生图标。顶部「启用」后生效。");
+
+        LinearLayout left = card("左侧 · 三星原生时间");
+        LinearLayout actions = row();
+        int current;
+        try {
+            current = Settings.System.getInt(getContentResolver(), "simple_status_bar", -1);
+        } catch (SecurityException hidden) {
+            current = -1;
+        }
+        for (int i : new int[]{2, 1}) {
+            actions.addView(button(i == 2 ? "只留时间" : "显示通知图标",
+                    current == i ? GREEN : SOFT, current == i ? WHITE : GREEN,
+                    () -> grant.request(i == 1)), weight());
+            if (i == 2) actions.addView(new View(this), new LinearLayout.LayoutParams(dp(6), 1));
+        }
+        left.addView(actions);
+        hint(left, "通过 Shizuku 更改三星通知风格，下拉仍可查看通知。停用后保留此选择。");
+
+        LinearLayout right = card("右侧 · 从左到右");
+        hint(right, "长按手柄拖动，或点箭头调整顺序。关闭一项也会隐藏对应的原生图标。");
+        var items = cfg.layoutOrder();
+        for (int i = 0; i < items.size(); i++) layoutRow(right, items.get(i), i, items.size());
+        if (!RowSignals.nearby(this)) {
+            hint(right, "显示蓝牙连接状态需要附近设备权限。未授权时，开启蓝牙项会保留原生图标。");
+            right.addView(button("允许附近设备", MINT, GREEN, () -> requestPermissions(
+                    new String[]{android.Manifest.permission.BLUETOOTH_CONNECT}, 12)));
+        }
+        if (Build.VERSION.SDK_INT < 36) hint(right, "当前系统仅支持保留或隐藏原生热点图标。");
+
+        LinearLayout spacing = card("大小与间距");
+        slider(spacing, "状态图标大小", "row_size", 15, 11, 22, 1);
+        slider(spacing, "三合一大小", "compact_size", 32, 22, 44, 1);
+        slider(spacing, "图标间距", "row_gap", 5, 0, 16, 1);
+        slider(spacing, "距右侧", "row_edge", 18, 0, 100, 1);
+        slider(spacing, "中心距顶部", "compact_top", 22, 11, 86, 1);
+        hint(spacing, "请给隐私指示点及其他系统标记留出空间。配色、数字和固定像素位置在「样式」中调整。");
+    }
+
+    @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(code, permissions, results);
+        if (code == 12 && cfg.layout() && BarService.active)
+            startService(new Intent(this, BarService.class));
+        render();
+    }
+
+    private void moveItem(LayoutItem item, int position) {
+        var order = cfg.layoutOrder();
+        if (order.indexOf(item) == position || position < 0 || position >= order.size()) return;
+        order.remove(item);
+        order.add(position, item);
+        StringJoiner csv = new StringJoiner(",");
+        for (var entry : order) csv.add(entry.name());
+        cfg.p.edit().putString("row_order", csv.toString()).apply();
+        render();
+    }
+
+    private void layoutRow(LinearLayout host, LayoutItem item, int index, int count) {
+        LinearLayout line = row();
+        TextView handle = label("☰", 19, MUTED, false);
+        handle.setGravity(Gravity.CENTER);
+        handle.setContentDescription("拖动" + item.title);
+        handle.setOnLongClickListener(v -> v.startDragAndDrop(ClipData.newPlainText("item", item.name()),
+                new View.DragShadowBuilder(line), item, 0));
+        line.addView(handle, new LinearLayout.LayoutParams(dp(38), dp(50)));
+        line.setOnDragListener((v, event) -> {
+            if (!(event.getLocalState() instanceof LayoutItem moving)) return false;
+            switch (event.getAction()) {
+                case DragEvent.ACTION_DRAG_ENTERED -> v.setBackground(pill(MINT, 12));
+                case DragEvent.ACTION_DRAG_EXITED, DragEvent.ACTION_DRAG_ENDED -> v.setBackground(null);
+                case DragEvent.ACTION_DROP -> {
+                    v.setBackground(null);
+                    v.post(() -> moveItem(moving, index));
+                }
+            }
+            return true;
+        });
+        Switch visible = new Switch(this);
+        visible.setChecked(cfg.shows(item));
+        visible.setContentDescription("显示" + item.title);
+        visible.setOnCheckedChangeListener((v, checked) -> {
+            cfg.set(item.key(), checked);
+            if (samples != null) samples.invalidate();
+        });
+        TextView title = label(item.title, 15, INK, false);
+        title.setOnClickListener(v -> visible.toggle());
+        line.addView(title, weight());
+        for (int delta : new int[]{-1, 1}) {
+            TextView arrow = button(delta < 0 ? "↑" : "↓", SOFT, GREEN, () -> moveItem(item, index + delta));
+            arrow.setContentDescription((delta < 0 ? "上移" : "下移") + item.title);
+            if (index + delta < 0 || index + delta >= count) arrow.setVisibility(View.INVISIBLE);
+            line.addView(arrow);
+            line.addView(new View(this), new LinearLayout.LayoutParams(dp(5), 1));
+        }
+        visible.setMinimumHeight(dp(48));
+        line.addView(visible);
+        host.addView(line);
+    }
+
+    private final class LayoutPreview extends View {
+        private final RowPainter painter = new RowPainter();
+        private final Paint ink = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final CompactState sample = new CompactState(76, BatteryManager.BATTERY_STATUS_DISCHARGING,
+                false, 3, 4, "5G");
+
+        LayoutPreview() {
+            super(MainActivity.this);
+            setBackground(pill(SOFT, 16));
+            ink.setTypeface(Typeface.DEFAULT_BOLD);
+            ink.setColor(INK);
+            setContentDescription("布局示例");
+        }
+
+        @Override protected void onDraw(Canvas c) {
+            float unit = getWidth() / 380f;
+            float cy = getHeight() / 2f;
+            ink.setTextSize(16 * unit);
+            c.drawText("09:41", unit * 18, cy + 6 * unit, ink);
+            c.drawCircle(getWidth() / 2f, cy, 7 * unit, ink);
+            var active = EnumSet.noneOf(LayoutItem.class);
+            for (var item : LayoutItem.values()) if (cfg.shows(item)) active.add(item);
+            painter.draw(c, cfg, active, sample, INK, getWidth() - unit * cfg.number("row_edge", 18),
+                    getWidth() / 2f + unit * 23, cy, unit, true);
+        }
+    }
+
     private void stripControls() {
+        if (cfg.layout()) {
+            LinearLayout panel = card("正在使用自定义布局");
+            hint(panel, "原生图标由布局管理。关闭管理后恢复本页原有设置。");
+            panel.addView(button("调整布局", MINT, GREEN, () -> {
+                page = 1;
+                scroll.scrollTo(0, 0);
+                render();
+            }));
+            return;
+        }
         if (!cfg.compact()) legacyStrip();
         else {
             LinearLayout info = card("三合一已选中");
@@ -419,7 +586,7 @@ public final class MainActivity extends Activity {
                             MINT,
                             GREEN,
                             () -> {
-                                page = 2;
+                                page = 3;
                                 scroll.scrollTo(0, 0);
                                 render();
                             }));
@@ -454,7 +621,7 @@ public final class MainActivity extends Activity {
         hint(
                 admin,
                 NativeIcons.allowed(this)
-                        ? "已获写入安全设置权限。进入「状态栏」页选择要隐藏的系统图标。"
+                        ? "已获写入安全设置权限。可在「布局」管理右侧，或在「状态栏」单独隐藏原生图标。"
                         : "可选。仅在管理原生图标时使用。通过 Shizuku 为本应用授予写入安全设置权限，此权限会一直保留到撤销或卸载。");
         if (!NativeIcons.allowed(this)) {
             admin.addView(
@@ -485,16 +652,16 @@ public final class MainActivity extends Activity {
             admin.addView(cmd);
         }
         LinearLayout recovery = card("停用与恢复");
-        hint(recovery, "卸载前请先停用。若系统强行结束服务，重开应用即可尝试还原本应用隐藏的图标。");
+        hint(recovery, "卸载前请先停用。三星通知风格单独保留。若系统强行结束服务，重开应用即可尝试还原本应用隐藏的图标。");
         recovery.addView(
                 button(
-                        "停用并恢复本应用的更改",
+                        "停用并恢复原生状态图标",
                         SOFT,
                         GREEN,
                         () -> {
                             recovering = stopService(new Intent(this, BarService.class));
                             if (!recovering) {
-                                message(NativeIcons.sync(this, false) ? "已还原" : "请先恢复授权");
+                                message(NativeIcons.restore(this) ? "已还原" : "请先恢复授权");
                                 render();
                             }
                         }));
@@ -511,7 +678,7 @@ public final class MainActivity extends Activity {
                                 render();
                             }));
         }
-        hint(recovery, "One UI Bar  0.5.0    ·    本地运行，无联网权限");
+        hint(recovery, "One UI Bar  0.6.0    ·    本地运行，无联网权限");
     }
 
     private void choose(LinearLayout host, String key, String[] names, int def) {

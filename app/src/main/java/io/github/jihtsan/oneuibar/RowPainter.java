@@ -1,0 +1,92 @@
+package io.github.jihtsan.oneuibar;
+
+import android.graphics.*;
+import java.util.EnumSet;
+
+/** Shared by the live overlay and the layout editor. All symbols are drawn in a 24-unit square. */
+final class RowPainter {
+    private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Path path = new Path();
+    private final CompactGlyph glyph = new CompactGlyph();
+
+    void draw(Canvas canvas, Prefs cfg, EnumSet<LayoutItem> active, CompactState data,
+            int ink, float end, float limit, float cy, float unit, boolean vibrate) {
+        var slots = LayoutItem.place(cfg.layoutOrder(), active, end, limit,
+                unit * cfg.number("row_size", 15), unit * cfg.number("compact_size", 32),
+                unit * cfg.number("row_gap", 5));
+        for (var slot : slots) {
+            if (slot.item() == LayoutItem.DUO) {
+                glyph.draw(canvas, slot.center(), cy, slot.size(), data, cfg.on("digits"), ink);
+            } else {
+                icon(canvas, slot.item(), slot.center(), cy, slot.size(), ink, vibrate);
+            }
+        }
+    }
+
+    void icon(Canvas c, LayoutItem item, float x, float y, float size, int ink, boolean vibrate) {
+        c.save();
+        c.translate(x - size / 2, y - size / 2);
+        c.scale(size / 24, size / 24);
+        p.setColor(ink);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeCap(Paint.Cap.ROUND);
+        p.setStrokeJoin(Paint.Join.ROUND);
+        p.setStrokeWidth(2.25f);
+        path.rewind();
+        switch (item) {
+            case VPN -> {
+                c.drawCircle(6.5f, 12, 4.9f, p);
+                c.drawCircle(6.5f, 12, .75f, p);
+                c.drawLine(11.5f, 12, 22, 12, p);
+                c.drawLine(21, 12, 21, 16, p);
+                c.drawLine(16.5f, 12, 16.5f, 15, p);
+            }
+            case BLUETOOTH -> {
+                path.moveTo(5, 6); path.lineTo(17, 17); path.lineTo(11, 22);
+                path.lineTo(11, 2); path.lineTo(17, 7); path.lineTo(5, 18);
+            }
+            case HOTSPOT -> {
+                for (int r : new int[]{6, 10})
+                    c.drawArc(12-r, 12-r, 12+r, 12+r, 128, 284, false, p);
+                p.setStyle(Paint.Style.FILL);
+                c.drawCircle(12, 12, 2.8f, p);
+            }
+            case DND -> {
+                c.drawCircle(12, 12, 9.4f, p);
+                c.drawLine(7, 12, 17, 12, p);
+            }
+            case ALARM -> {
+                c.drawCircle(12, 13, 8, p);
+                c.drawLine(3, 5, 6, 2, p); c.drawLine(18, 2, 21, 5, p);
+                path.moveTo(12, 8); path.lineTo(12, 13); path.lineTo(15, 15);
+            }
+            case SOUND -> {
+                if (vibrate) {
+                    c.drawRoundRect(6, 4, 18, 20, 2, 2, p);
+                    c.drawLine(2, 8, 2, 16, p); c.drawLine(22, 8, 22, 16, p);
+                } else {
+                    path.moveTo(3, 9); path.lineTo(7, 9); path.lineTo(13, 4);
+                    path.lineTo(13, 20); path.lineTo(7, 15); path.lineTo(3, 15); path.close();
+                    c.drawLine(17, 10, 21, 14, p); c.drawLine(17, 14, 21, 10, p);
+                }
+            }
+            case PLANE -> {
+                p.setStyle(Paint.Style.FILL);
+                path.moveTo(11, 2); path.lineTo(13, 2); path.lineTo(14, 9);
+                path.lineTo(22, 14); path.lineTo(22, 16); path.lineTo(14, 13);
+                path.lineTo(13, 19); path.lineTo(16, 21); path.lineTo(16, 23);
+                path.lineTo(12, 22); path.lineTo(8, 23); path.lineTo(8, 21);
+                path.lineTo(11, 19); path.lineTo(10, 13); path.lineTo(2, 16);
+                path.lineTo(2, 14); path.lineTo(10, 9); path.close();
+            }
+            case DUO -> {
+                c.drawArc(2, 2, 22, 22, 140, 260, false, p);
+                c.drawArc(6, 8, 18, 20, 225, 90, false, p);
+                c.drawPoint(12, 14, p);
+                c.drawPoint(10, 21, p); c.drawPoint(14, 21, p);
+            }
+        }
+        c.drawPath(path, p);
+        c.restore();
+    }
+}
