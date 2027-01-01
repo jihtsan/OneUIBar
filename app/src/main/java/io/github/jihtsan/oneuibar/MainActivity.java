@@ -30,11 +30,11 @@ public final class MainActivity extends Activity {
     private Preview demo;
     private View samples;
     private TextView power, state, smartStatus, smartButton;
-    private final Runnable refreshSmart = new Runnable() {
-        @Override public void run() {
-            showSmartStatus();
-            main.postDelayed(this, 1000);
-        }
+    private final Runnable refreshSmart = this::showSmartStatus;
+    private final Shizuku.OnBinderReceivedListener connected = this::showSmartStatus;
+    private final Shizuku.OnBinderDeadListener disconnected = this::showSmartStatus;
+    private final Shizuku.OnRequestPermissionResultListener permission = (code, result) -> {
+        if (code == DynamicInk.REQUEST) showSmartStatus();
     };
     private int page, battery, temperature;
     private boolean charging;
@@ -115,7 +115,10 @@ public final class MainActivity extends Activity {
     @Override
     protected void onStart() {
         super.onStart();
-        main.post(refreshSmart);
+        BarService.inkObservers.add(refreshSmart);
+        Shizuku.addBinderReceivedListenerSticky(connected, main);
+        Shizuku.addBinderDeadListener(disconnected, main);
+        Shizuku.addRequestPermissionResultListener(permission, main);
         registerReceiver(
                 batteryListener,
                 new IntentFilter(Intent.ACTION_BATTERY_CHANGED),
@@ -124,7 +127,10 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onStop() {
-        main.removeCallbacks(refreshSmart);
+        BarService.inkObservers.remove(refreshSmart);
+        Shizuku.removeBinderReceivedListener(connected);
+        Shizuku.removeBinderDeadListener(disconnected);
+        Shizuku.removeRequestPermissionResultListener(permission);
         unregisterReceiver(batteryListener);
         super.onStop();
     }
@@ -286,7 +292,7 @@ public final class MainActivity extends Activity {
             style.addView(smartStatus);
             smartButton = button("授权 Shizuku 智能动态", MINT, GREEN, this::requestSmart);
             style.addView(smartButton);
-            hint(style, "通过 Shizuku 读取系统状态栏明暗，不截屏。断开或无法读取时跟随系统深浅主题。");
+            hint(style, "通过 Shizuku 监听三星状态栏变化，只在需要时读取明暗。不截屏，不保存日志。断开时跟随系统主题。");
             showSmartStatus();
         }
         toggleRow(style, "始终显示电量数字", "digits");
@@ -494,7 +500,7 @@ public final class MainActivity extends Activity {
                                 render();
                             }));
         }
-        hint(recovery, "One UI Bar  0.3.0    ·    本地运行，无联网权限");
+        hint(recovery, "One UI Bar  0.4.0    ·    本地运行，无联网权限");
     }
 
     private void choose(LinearLayout host, String key, String[] names, int def) {

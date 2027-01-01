@@ -15,6 +15,7 @@ import java.util.List;
 public final class BarService extends Service {
     private static final String CHANNEL = "one-ui-bar", STOP = "stop";
     static boolean active;
+    static final java.util.Set<Runnable> inkObservers = new java.util.HashSet<>();
     static int detectedInk = StatusAppearance.UNKNOWN;
     private Prefs prefs;
     private WindowManager manager;
@@ -170,6 +171,11 @@ public final class BarService extends Service {
         return null;
     }
 
+    @Override
+    protected void dump(java.io.FileDescriptor fd, java.io.PrintWriter out, String[] args) {
+        if (indicator != null) out.println(indicator.appearance.diagnostics());
+    }
+
     private final class Indicator extends View {
         final float dp = getResources().getDisplayMetrics().density;
         final Ring ring = new Ring();
@@ -183,6 +189,7 @@ public final class BarService extends Service {
         private final DynamicInk appearance = new DynamicInk(BarService.this, ink -> {
             if (detectedInk == ink) return;
             detectedInk = ink;
+            for (Runnable observer : inkObservers) observer.run();
             invalidate();
         });
         private float cx, cy;
@@ -232,7 +239,8 @@ public final class BarService extends Service {
                 dnd = filter != NotificationManager.INTERRUPTION_FILTER_ALL
                         && filter != NotificationManager.INTERRUPTION_FILTER_UNKNOWN;
                 if (prefs.smart()) {
-                    Geometry.Center point = compactCenter();
+                    // The anti-burn-in offset is cosmetic. It must not cause policy reads.
+                    Geometry.Center point = compactCenter(-1);
                     appearance.show(Math.round(point.x() * dp), Math.round(point.y() * dp));
                 }
                 radios.start();
@@ -263,11 +271,11 @@ public final class BarService extends Service {
             invalidate();
         }
 
-        private Geometry.Center compactCenter() {
+        private Geometry.Center compactCenter(long minute) {
             return CompactState.place(getWidth() / dp, getHeight() / dp,
                     prefs.number("compact_size", 32), prefs.number("compact_edge", 98), prefs.number("compact_top", 22),
                     prefs.number("compact_side", 1) == 1, dnd && !prefs.on("ignore_dnd"),
-                    prefs.on("fixed") ? -1 : SystemClock.elapsedRealtime() / 60000);
+                    minute);
         }
 
         @Override
@@ -275,7 +283,8 @@ public final class BarService extends Service {
             if (!enabled) return;
             if (prefs.compact()) {
                 float size = prefs.number("compact_size", 32);
-                Geometry.Center center = compactCenter();
+                Geometry.Center center = compactCenter(
+                        prefs.on("fixed") ? -1 : SystemClock.elapsedRealtime() / 60000);
                 glyph.draw(c, center.x() * dp, center.y() * dp, size * dp,
                         radios.snapshot(level, status, saving), prefs.on("digits"),
                         prefs.compactInk(getResources().getConfiguration().isNightModeActive()));

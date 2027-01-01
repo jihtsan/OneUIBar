@@ -18,6 +18,48 @@ import rikka.shizuku.SystemServiceHelper;
 /** Shizuku-only process. Read display policy through a transient pipe, without spawning a shell. */
 public final class AppearanceWorker extends IAppearance.Stub {
     private IBinder window;
+    private volatile Process stream;
+    private boolean destroyed;
+
+    @Override
+    public synchronized boolean listen(IAppearanceEvents events) {
+        if (destroyed || events == null || stream != null) return false;
+        try {
+            // Start at the tail. Filter by buffer, tag and message before reading stdout.
+            Process child = new ProcessBuilder(
+                    "/system/bin/logcat", "-b", "system", "-v", "raw", "-T", "1",
+                    "-e", AppearanceEvents.FILTER, "-s", "WindowManager:D")
+                    .redirectErrorStream(true).start();
+            stream = child;
+            new Thread(() -> watch(child, events), "status-attributes").start();
+            return true;
+        } catch (IOException | RuntimeException unavailable) {
+            return false;
+        }
+    }
+
+    private void watch(Process child, IAppearanceEvents events) {
+        try (var lines = new BufferedReader(
+                new InputStreamReader(child.getInputStream(), StandardCharsets.UTF_8))) {
+            String line;
+            while (stream == child && (line = lines.readLine()) != null) {
+                if (AppearanceEvents.matches(line)) events.attributesChanged();
+            }
+        } catch (IOException | RemoteException ignored) {
+            // Reader or app disconnected.
+        } finally {
+            child.destroyForcibly();
+            if (stream == child) {
+                stream = null;
+                try {
+                    events.streamClosed();
+                } catch (RemoteException ignored) {
+                    // No client remains.
+                }
+            }
+        }
+    }
+
 
     @Override
     public synchronized int inkAt(int x, int y) {
@@ -45,7 +87,11 @@ public final class AppearanceWorker extends IAppearance.Stub {
     }
 
     @Override
-    public void destroy() {
+    public synchronized void destroy() {
+        destroyed = true;
+        Process child = stream;
+        stream = null;
+        if (child != null) child.destroyForcibly();
         System.exit(0);
     }
 }
