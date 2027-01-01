@@ -207,6 +207,7 @@ public final class BarService extends Service {
         if (indicator != null) {
             out.println(indicator.appearance.diagnostics());
             out.println(indicator.radios.diagnostics());
+            out.println(indicator.modeIcon.diagnostics());
             out.println("indicator: visible=" + indicator.enabled + " draws=" + indicator.draws
                     + " managed=" + indicator.managed + " stripLayouts=" + indicator.stripLayouts + " animated=" + indicator.framePending
                     + " " + indicator.plan);
@@ -247,6 +248,7 @@ public final class BarService extends Service {
         private int status = BatteryManager.BATTERY_STATUS_UNKNOWN;
         private final CompactGlyph glyph = new CompactGlyph();
         private final RadioMonitor radios = new RadioMonitor(BarService.this, this::contentChanged);
+        private final ModeIcon modeIcon = new ModeIcon(BarService.this, this::requestUpdate);
         private boolean saving, dnd, watchingDnd;
         // Some firmware restricts the interruption-filter broadcast to DND policy holders.
         private final android.database.ContentObserver dndChanges =
@@ -308,6 +310,7 @@ public final class BarService extends Service {
             enabled = false;
             unregisterReceiver(battery);
             watchDnd(false);
+            modeIcon.configure(false);
             signals.stop();
             plan = IndicatorPlan.NONE;
             appearance.hide();
@@ -396,6 +399,7 @@ public final class BarService extends Service {
             radios.configure(plan);
             boolean avoidDnd = needsDnd();
             watchDnd(avoidDnd);
+            modeIcon.configure(plan.compact() && (managed || prefs.number("compact_side", 1) == 1));
             if (!plan.compact() || !prefs.smart()) appearance.hide();
             if (plan.compact()) {
                 cancelFrame();
@@ -429,8 +433,10 @@ public final class BarService extends Service {
         }
 
         private Geometry.Center compactCenter(long minute) {
+            int edge = managed ? prefs.number("row_edge", 18) : prefs.number("compact_edge", 98);
+            int gap = managed ? prefs.number("row_gap", 5) : 5;
             return CompactState.place(getWidth() / dp, getHeight() / dp,
-                    prefs.number("compact_size", 32), managed ? prefs.number("row_edge", 18) : prefs.number("compact_edge", 98),
+                    prefs.number("compact_size", 32), CompactState.modeEdge(edge, gap, modeIcon.visible()),
                     prefs.number("compact_top", 22), managed || prefs.number("compact_side", 1) == 1,
                     !managed && dnd && !prefs.on("ignore_dnd"),
                     minute);

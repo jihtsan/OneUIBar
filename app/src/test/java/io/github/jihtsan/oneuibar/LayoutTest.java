@@ -67,4 +67,24 @@ public class LayoutTest {
         assertTrue(duo.wifi() && duo.cell() && duo.minute());
         assertFalse(duo.alarm() || duo.sound() || duo.clock());
     }
+
+    @Test public void modeReservesOnlyMissingSpaceAndRestoresOriginalMargin() {
+        assertEquals(37, CompactState.modeEdge(18, 5, true));
+        assertEquals(32, CompactState.modeEdge(0, 0, true));
+        assertEquals(98, CompactState.modeEdge(98, 5, true));
+        assertEquals(18, CompactState.modeEdge(18, 5, false));
+        assertFalse(managedSlots(Set.of()).contains("mode"));
+    }
+
+    @Test public void modeAndDndCanCoexistWithAnyRightmostItem() {
+        for (String order : List.of("VPN,DND,DUO", "DUO,DND,VPN")) {
+            int edge = CompactState.modeEdge(18, 5, true);
+            var center = CompactState.place(384, 112, 26, edge, 22, true, false, -1);
+            var placed = place(order(order), Set.of(VPN, DND, DUO), center.x() + 13, 215, 15, 26, 5);
+            assertEquals(3, placed.size());
+            var last = placed.get(2);
+            assertEquals(384 - 37, last.center() + last.size() / 2, .001f);
+            assertTrue(placed.get(0).center() - placed.get(0).size() / 2 >= 215);
+        }
+    }
 }

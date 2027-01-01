@@ -725,7 +725,7 @@ public final class MainActivity extends Activity {
         LinearLayout tools = card("工具");
         settingsRow(tools, MenuPage.SIGNAL.title, "强度与亮点", () -> navigate(MenuPage.SIGNAL));
         settingsRow(tools, MenuPage.RECOVERY.title, "原生图标", () -> navigate(MenuPage.RECOVERY));
-        TextView version = label("One UI Bar  0.8.1    ·    本地运行，无联网权限", 12, MUTED, false);
+        TextView version = label("One UI Bar  0.8.2    ·    本地运行，无联网权限", 12, MUTED, false);
         version.setGravity(Gravity.CENTER);
         space(body, 18);
         body.addView(version);
