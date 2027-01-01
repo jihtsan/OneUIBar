@@ -206,6 +206,7 @@ public final class BarService extends Service {
     protected void dump(java.io.FileDescriptor fd, java.io.PrintWriter out, String[] args) {
         if (indicator != null) {
             out.println(indicator.appearance.diagnostics());
+            out.println(indicator.radios.diagnostics());
             out.println("indicator: visible=" + indicator.enabled + " draws=" + indicator.draws
                     + " managed=" + indicator.managed + " stripLayouts=" + indicator.stripLayouts + " animated=" + indicator.framePending
                     + " " + indicator.plan);

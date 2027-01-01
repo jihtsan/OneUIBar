@@ -298,7 +298,7 @@ public final class MainActivity extends Activity {
         samples = new CompactPreview();
         body.addView(samples, new LinearLayout.LayoutParams(-1, dp(110)));
         LinearLayout style = card("三合一显示");
-        hint(style, "外弧表示电量，底部四点表示默认数据卡信号。中间优先显示 Wi-Fi，其次是移动网络类型，均不可用时显示电量。");
+        hint(style, "外弧表示电量，底部每弧五点，优先显示三星信号等级。单卡一弧，双卡内弧为卡 1、外弧为卡 2，数据卡更亮。中间优先显示 Wi-Fi，其次是移动网络类型，均不可用时显示电量。");
         choose(style, "ink", new String[] {"智能动态", "白色", "黑色", "随系统"}, 0);
         if (cfg.smart()) {
             smartStatus = label("", 13, GREEN, false);
@@ -481,7 +481,7 @@ public final class MainActivity extends Activity {
         private final RowPainter painter = new RowPainter();
         private final Paint ink = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final CompactState sample = new CompactState(76, BatteryManager.BATTERY_STATUS_DISCHARGING,
-                false, 3, 4, "5G");
+                false, 3, SignalRows.single(5), "5G");
 
         LayoutPreview() {
             super(MainActivity.this);
@@ -678,7 +678,7 @@ public final class MainActivity extends Activity {
                                 render();
                             }));
         }
-        hint(recovery, "One UI Bar  0.6.0    ·    本地运行，无联网权限");
+        hint(recovery, "One UI Bar  0.7.0    ·    本地运行，无联网权限");
     }
 
     private void choose(LinearLayout host, String key, String[] names, int def) {
@@ -779,15 +779,15 @@ public final class MainActivity extends Activity {
         private final CompactGlyph glyph = new CompactGlyph();
         private final Paint label = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final CompactState[] states = {
-            new CompactState(73, BatteryManager.BATTERY_STATUS_DISCHARGING, false, 3, 3, "4G"),
-            new CompactState(58, BatteryManager.BATTERY_STATUS_CHARGING, false, -1, 4, "5G"),
-            new CompactState(16, BatteryManager.BATTERY_STATUS_DISCHARGING, false, 2, 2, "")
+            new CompactState(73, BatteryManager.BATTERY_STATUS_DISCHARGING, false, 3, SignalRows.single(5), "4G"),
+            new CompactState(58, BatteryManager.BATTERY_STATUS_CHARGING, false, -1, SignalRows.dual(5, 2, 0), "5G"),
+            new CompactState(16, BatteryManager.BATTERY_STATUS_DISCHARGING, false, 2, SignalRows.single(2), "")
         };
-        private final String[] names = {"无线网络", "充电中", "低电量"};
+        private final String[] names = {"单卡 · Wi-Fi", "双卡 · 充电", "低电量"};
 
         CompactPreview() {
             super(MainActivity.this);
-            setContentDescription("三合一示例，模拟无线网络、5G 充电和低电量");
+            setContentDescription("三合一示例，模拟单卡无线网络、双卡 5G 充电和低电量");
             label.setTextAlign(Paint.Align.CENTER);
             label.setTextSize(dp(12));
             setPreviewInk();

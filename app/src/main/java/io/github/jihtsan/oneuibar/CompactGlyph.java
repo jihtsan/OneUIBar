@@ -26,7 +26,7 @@ final class CompactGlyph {
         boolean top = s.digits(always) && (s.wifi() >= 0 || !s.mobile().isEmpty());
         int accent = outline ? ink : s.energyColor(ink);
         float gap = top ? (s.battery() == 100 ? 39 : 30) : 0;
-        float start = s.cell() >= 0 ? 143 : 90;
+        float start = s.cell().count() > 0 ? 143 : 90;
         float span = (270 - start - gap) * 2;
         float fill = span * s.battery() / 100f;
         pen.setStyle(Paint.Style.STROKE);
@@ -58,12 +58,19 @@ final class CompactGlyph {
         }
         if (top) text(c, Integer.toString(s.battery()), -15, 9.5f, accent, outline);
         pen.setStyle(Paint.Style.FILL);
-        for (int i = 0; i < 4 && s.cell() >= 0; i++) {
-            pen.setColor(ink);
-            if (!outline && i >= s.cell()) pen.setAlpha(85);
-            float angle = (float) Math.toRadians(123 - 22 * i);
-            c.drawCircle(17 * (float) Math.cos(angle), 17 * (float) Math.sin(angle),
-                    outline ? 2.44f : 1.85f, pen);
+        SignalRows rows = s.cell();
+        for (int row = 0; row < rows.count(); row++) {
+            for (int dot = 0; dot < SignalBars.COUNT; dot++) {
+                int alpha = rows.alpha(row, dot);
+                if (alpha == 0) continue;
+                pen.setColor(ink);
+                if (!outline) pen.setAlpha(alpha);
+                float radius = rows.radius(row);
+                double angle = SignalRows.angle(dot);
+                float dotSize = rows.count() == 1 ? 1.67f : 1.48f;
+                c.drawCircle(radius * (float) Math.cos(angle), radius * (float) Math.sin(angle),
+                        outline ? dotSize + .43f : dotSize, pen);
+            }
         }
     }
 

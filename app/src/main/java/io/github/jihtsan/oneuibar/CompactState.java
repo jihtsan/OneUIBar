@@ -5,7 +5,7 @@ import android.telephony.TelephonyDisplayInfo;
 import android.telephony.TelephonyManager;
 
 /** Missing radio readings are distinct from a measured zero. */
-record CompactState(int battery, int status, boolean saving, int wifi, int cell, String mobile) {
+record CompactState(int battery, int status, boolean saving, int wifi, SignalRows cell, String mobile) {
     boolean digits(boolean always) {
         return always || battery <= 20;
     }
