@@ -2,7 +2,9 @@
 
 把电量、Wi-Fi 和移动信号合成一个图标，也可以在前摄周围显示电量环。在三星 One UI 上，左侧可只留时间，右侧图标可自由排序和隐藏。
 
-**0.6.0** · Android 13 及以上 · Galaxy S26 Ultra 真机截图 · 基础显示无需 Shizuku
+**[下载最新版 APK](https://github.com/jihtsan/OneUIBar/releases/latest/download/OneUIBar.apk)** · [版本记录](https://github.com/jihtsan/OneUIBar/releases) · [MIT 许可证](LICENSE)
+
+Android 13 及以上 · Galaxy S26 Ultra 真机截图 · 基础显示无需 Shizuku
 
 ![深色桌面上的状态栏，左侧只显示时间，右侧依次为 VPN 和三合一](docs/screenshots/status-dark.jpg)
 ![浅色应用中的同一状态栏，VPN 和无线信号图标自动变深](docs/screenshots/status-light.jpg)
@@ -13,7 +15,7 @@
 
 ## 首次配置
 
-单独使用电量环或三合一只需前两步。要得到上图的布局和自动配色，请完成全部五步。
+在手机上下载并安装 `OneUIBar.apk`。单独使用电量环或三合一只需前两步。要得到上图的布局和自动配色，请完成全部五步。
 
 1. 打开 **权限 → 打开悬浮窗设置**，允许 One UI Bar 显示在其他应用上层。若已有同类工具在运行，先停用它并还原它隐藏的图标。
 2. 在 **样式** 选择「三合一」或「前摄电量环」，点击顶部的 **启用**。按钮变成「停用」即表示服务已启动。
@@ -157,4 +159,4 @@ adb shell dumpsys activity service io.github.jihtsan.oneuibar/.BarService
 
 ---
 
-One UI Bar 是独立 Android 项目，与三星无隶属关系。三合一交互参考 [O.status 的公开演示](https://github.com/CATCHINGL/O.status)，未使用其源码或素材。
+One UI Bar 是独立 Android 项目，与三星无隶属关系。项目自有代码以 [MIT 许可证](LICENSE) 发布，第三方依赖遵循各自的许可。三合一交互参考 [O.status 的公开演示](https://github.com/CATCHINGL/O.status)，未使用其源码或素材。
