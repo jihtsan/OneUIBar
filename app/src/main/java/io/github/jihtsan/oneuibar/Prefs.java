@@ -42,8 +42,13 @@ final class Prefs {
                 ? "hide_compact_" + slot : "hide_" + slot;
     }
 
+    boolean smart() {
+        return number("ink", 0) == 0;
+    }
+
     int compactInk(boolean night) {
-        return switch (number("ink", 0)) {
+        int mode = number("ink", 0);
+        return switch (mode == 0 ? BarService.detectedInk : mode) {
             case 1 -> android.graphics.Color.WHITE;
             case 2 -> android.graphics.Color.BLACK;
             default -> night ? android.graphics.Color.WHITE : android.graphics.Color.BLACK;
