@@ -11,6 +11,7 @@ enum LayoutItem {
     ALARM("闹钟", false, "alarm_clock"),
     SOUND("静音 / 振动", false, "volume", "mute"),
     PLANE("飞行模式", true, "airplane"),
+    SLEEP("睡眠模式", true, "mode"),
     DUO("三合一", true, "battery_icon", "wifi", "mobile", "mobile2", "stacked_mobile");
 
     final String title;
@@ -36,8 +37,16 @@ enum LayoutItem {
                 // Ignore removed keys when restoring settings from an older version.
             }
         }
+        // An existing order may already end with DUO. Insert the new item before it
+        // without disturbing prior choices, including an explicitly moved sleep icon.
+        boolean insertSleep = items.contains(DUO) && !items.contains(SLEEP);
         Collections.addAll(items, values());
-        return new ArrayList<>(items);
+        var result = new ArrayList<>(items);
+        if (insertSleep) {
+            result.remove(SLEEP);
+            result.add(result.indexOf(DUO), SLEEP);
+        }
+        return result;
     }
 
     static Set<String> managedSlots(Set<LayoutItem> keepNative) {

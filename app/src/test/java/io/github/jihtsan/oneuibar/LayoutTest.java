@@ -10,7 +10,7 @@ import java.util.*;
 public class LayoutTest {
     @Test public void orderIsStableAndForwardCompatible() {
         assertEquals(List.of(values()), order(""));
-        assertEquals(List.of(DUO, SOUND, VPN, BLUETOOTH, HOTSPOT, DND, ALARM, PLANE),
+        assertEquals(List.of(SLEEP, DUO, SOUND, VPN, BLUETOOTH, HOTSPOT, DND, ALARM, PLANE),
                 order("DUO,removed,SOUND,,DUO"));
         assertFalse(ALARM.defaultOn);
         assertFalse(SOUND.defaultOn);
@@ -73,7 +73,7 @@ public class LayoutTest {
         assertEquals(32, CompactState.modeEdge(0, 0, true));
         assertEquals(98, CompactState.modeEdge(98, 5, true));
         assertEquals(18, CompactState.modeEdge(18, 5, false));
-        assertFalse(managedSlots(Set.of()).contains("mode"));
+        assertFalse(managedSlots(Set.of(SLEEP)).contains("mode"));
     }
 
     @Test public void modeAndDndCanCoexistWithAnyRightmostItem() {
@@ -85,6 +85,32 @@ public class LayoutTest {
             var last = placed.get(2);
             assertEquals(384 - 37, last.center() + last.size() / 2, .001f);
             assertTrue(placed.get(0).center() - placed.get(0).size() / 2 >= 215);
+        }
+    }
+
+    @Test public void sleepFollowsCustomOrderAndOnlyOccupiesSpaceWhenActive() {
+        assertTrue(SLEEP.defaultOn);
+        var upgraded = order("DND,VPN,DUO,BLUETOOTH,HOTSPOT,PLANE,ALARM,SOUND");
+        assertEquals(List.of(DND, VPN, SLEEP, DUO, BLUETOOTH, HOTSPOT, PLANE, ALARM, SOUND), upgraded);
+        var moved = order("DUO,SLEEP,VPN,SLEEP");
+        assertEquals(List.of(new Placement(DUO, 167, 26), new Placement(SLEEP, 192.5f, 15)),
+                place(moved, Set.of(DUO, SLEEP), 200, 100, 15, 26, 5));
+        assertEquals(List.of(new Placement(DUO, 187, 26)),
+                place(moved, Set.of(DUO), 200, 100, 15, 26, 5));
+    }
+
+    @Test public void sharedModeSlotIsReturnedAndExternalHidingIsPreserved() {
+        var sleep = managedSlots(Set.of());
+        var otherMode = managedSlots(Set.of(SLEEP));
+        assertTrue(sleep.contains("mode"));
+        assertFalse(otherMode.contains("mode"));
+        assertTrue(otherMode.contains("zen"));
+        for (String before : List.of("rotate,headset", "rotate,mode,headset")) {
+            var initial = IconList.merge(before, Set.of(), otherMode);
+            var active = IconList.merge(initial.value(), initial.owned(), sleep);
+            var restored = IconList.merge(active.value(), active.owned(), otherMode);
+            assertEquals(initial, restored);
+            assertEquals(before, IconList.merge(active.value(), active.owned(), Set.of()).value());
         }
     }
 }

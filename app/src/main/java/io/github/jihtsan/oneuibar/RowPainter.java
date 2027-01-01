@@ -55,6 +55,18 @@ final class RowPainter {
                 c.drawCircle(12, 12, 9.4f, p);
                 c.drawLine(7, 12, 17, 12, p);
             }
+            case SLEEP -> {
+                // Bed and crescent use the same foreground as the other status glyphs.
+                c.drawLine(2, 9, 2, 21, p);
+                c.drawLine(2, 18, 22, 18, p);
+                c.drawLine(22, 18, 22, 21, p);
+                p.setStyle(Paint.Style.FILL);
+                c.drawRoundRect(4.5f, 11, 22.5f, 15.7f, 2, 2, p);
+                path.moveTo(17, 1);
+                path.cubicTo(24, 2, 21, 12, 13.5f, 7.5f);
+                path.cubicTo(17.5f, 8, 19, 4, 17, 1);
+                path.close();
+            }
             case ALARM -> {
                 c.drawCircle(12, 13, 8, p);
                 c.drawLine(3, 5, 6, 2, p); c.drawLine(18, 2, 21, 5, p);

@@ -311,6 +311,13 @@ public final class BarService extends Service {
             unregisterReceiver(battery);
             watchDnd(false);
             modeIcon.configure(false);
+            // While the overlay is paused another mode can take over this shared slot.
+            if (active && managed && keptNative != null && !keptNative.contains(LayoutItem.SLEEP)) {
+                var keep = java.util.EnumSet.noneOf(LayoutItem.class);
+                keep.addAll(keptNative);
+                keep.add(LayoutItem.SLEEP);
+                keptNative = applyIcons(keep) ? keep : null;
+            }
             signals.stop();
             plan = IndicatorPlan.NONE;
             appearance.hide();
@@ -380,9 +387,10 @@ public final class BarService extends Service {
             }
             saving = power.isPowerSaveMode();
             managed = prefs.layout();
+            modeIcon.configure(prefs.compact() && (managed || prefs.number("compact_side", 1) == 1));
             signals.configure(managed ? prefs : null);
             if (managed) {
-                var keep = signals.keepNative(prefs);
+                var keep = signals.keepNative(prefs, modeIcon.sleep());
                 if (!keep.equals(keptNative)) {
                     if (applyIcons(keep)) keptNative = keep;
                     else {
@@ -399,7 +407,6 @@ public final class BarService extends Service {
             radios.configure(plan);
             boolean avoidDnd = needsDnd();
             watchDnd(avoidDnd);
-            modeIcon.configure(plan.compact() && (managed || prefs.number("compact_side", 1) == 1));
             if (!plan.compact() || !prefs.smart()) appearance.hide();
             if (plan.compact()) {
                 cancelFrame();
@@ -436,7 +443,7 @@ public final class BarService extends Service {
             int edge = managed ? prefs.number("row_edge", 18) : prefs.number("compact_edge", 98);
             int gap = managed ? prefs.number("row_gap", 5) : 5;
             return CompactState.place(getWidth() / dp, getHeight() / dp,
-                    prefs.number("compact_size", 32), CompactState.modeEdge(edge, gap, modeIcon.visible()),
+                    prefs.number("compact_size", 32), CompactState.modeEdge(edge, gap, modeIcon.needsInset(managed)),
                     prefs.number("compact_top", 22), managed || prefs.number("compact_side", 1) == 1,
                     !managed && dnd && !prefs.on("ignore_dnd"),
                     minute);
@@ -453,7 +460,7 @@ public final class BarService extends Service {
                 int ink = prefs.compactInk(getResources().getConfiguration().isNightModeActive());
                 CompactState data = radios.snapshot(level, status, saving);
                 if (managed) {
-                    painter.draw(c, prefs, signals.visible(prefs, stripEvents, dnd), data, ink,
+                    painter.draw(c, prefs, signals.visible(prefs, stripEvents, dnd, modeIcon.sleep()), data, ink,
                             (center.x() + size / 2) * dp, getWidth() / 2f + 23 * dp, center.y() * dp,
                             dp, stripEvents.mode == android.media.AudioManager.RINGER_MODE_VIBRATE);
                 } else glyph.draw(c, center.x() * dp, center.y() * dp, size * dp, data, prefs.on("digits"), ink);

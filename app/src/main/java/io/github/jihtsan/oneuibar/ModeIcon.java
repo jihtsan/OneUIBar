@@ -12,9 +12,10 @@ import java.util.Arrays;
 /** Samsung Modes and Routines owns the native "mode" slot independently of Do Not Disturb. */
 final class ModeIcon extends ContentObserver {
     private static final String ENABLED = "mode_enabled";
+    private static final String ID = "mode_id";
     private final Context context;
     private final Runnable update;
-    private boolean watching, visible;
+    private boolean watching, visible, sleep;
 
     ModeIcon(Context context, Runnable update) {
         super(new Handler(Looper.getMainLooper()));
@@ -32,12 +33,13 @@ final class ModeIcon extends ContentObserver {
         if (!needed) {
             if (watching) resolver.unregisterContentObserver(this);
             watching = false;
-            visible = false;
+            visible = sleep = false;
             return;
         }
         if (!watching) {
             try {
                 resolver.registerContentObserver(Settings.Global.getUriFor(ENABLED), false, this);
+                resolver.registerContentObserver(Settings.Global.getUriFor(ID), false, this);
                 resolver.registerContentObserver(Settings.Secure.getUriFor("icon_blacklist"), false, this);
                 watching = true;
             } catch (SecurityException denied) {
@@ -49,7 +51,14 @@ final class ModeIcon extends ContentObserver {
         } catch (SecurityException unavailable) {
             visible = false;
         }
+        sleep = false;
         if (visible) {
+            try {
+                // The mode slot is shared. Unknown IDs must retain their native icon.
+                sleep = watching && "100".equals(Settings.Global.getString(resolver, ID));
+            } catch (SecurityException unavailable) {
+                // Keep native mode avoidance when the firmware restricts the ID.
+            }
             try {
                 visible = !Arrays.asList(NativeIcons.read(context).split(",")).contains("mode");
             } catch (SecurityException unavailable) {
@@ -58,7 +67,9 @@ final class ModeIcon extends ContentObserver {
         }
     }
 
-    boolean visible() { return visible; }
+    boolean sleep() { return sleep; }
 
-    String diagnostics() { return "mode: watching=" + watching + " visible=" + visible; }
+    boolean needsInset(boolean managed) { return visible && !(managed && sleep); }
+
+    String diagnostics() { return "mode: watching=" + watching + " visible=" + visible + " sleep=" + sleep; }
 }
