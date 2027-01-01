@@ -15,10 +15,12 @@ final class GrantFlow implements ServiceConnection {
     private final Runnable refresh;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Shizuku.UserServiceArgs args;
-    private boolean bound;
+    private boolean bound, pending;
+    private Boolean notificationIcons;
     private final Shizuku.OnRequestPermissionResultListener listener =
             (code, grant) -> {
-                if (code != 28) return;
+                if (code != 28 || !pending) return;
+                pending = false;
                 if (grant == PackageManager.PERMISSION_GRANTED) bind();
                 else report("未授予 Shizuku，圆环仍可使用");
             };
@@ -30,19 +32,29 @@ final class GrantFlow implements ServiceConnection {
                 new Shizuku.UserServiceArgs(new ComponentName(owner, GrantWorker.class))
                         .daemon(false)
                         .processNameSuffix("setup")
-                        .version(1);
+                        .version(2);
         Shizuku.addRequestPermissionResultListener(listener);
     }
 
     void start() {
+        request(null);
+    }
+
+    void request(Boolean showIcons) {
+        if (bound || pending) return;
+        notificationIcons = showIcons;
         try {
             if (!Shizuku.pingBinder()) {
                 report("请先启动 Shizuku 服务，再返回重试");
                 return;
             }
             if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) bind();
-            else Shizuku.requestPermission(28);
+            else {
+                pending = true;
+                Shizuku.requestPermission(28);
+            }
         } catch (RuntimeException e) {
+            pending = false;
             report("无法连接 Shizuku");
         }
     }
@@ -65,11 +77,13 @@ final class GrantFlow implements ServiceConnection {
     @Override
     public void onServiceConnected(ComponentName name, IBinder binder) {
         if (!bound) return;
+        Boolean show = notificationIcons;
         new Thread(
                         () -> {
                             boolean ok = false;
                             try {
-                                ok = IGrant.Stub.asInterface(binder).grantBar();
+                                IGrant api = IGrant.Stub.asInterface(binder);
+                                ok = show == null ? api.grantBar() : api.setNotificationIcons(show);
                             } catch (Exception ignored) {
                             }
                             final boolean granted = ok;
@@ -99,7 +113,9 @@ final class GrantFlow implements ServiceConnection {
 
     private void finish(boolean ok) {
         release();
-        report(ok && NativeIcons.allowed(owner) ? "已启用原生图标管理" : "未取得系统设置写入权限，可改用 ADB");
+        if (notificationIcons != null) {
+            report(ok ? (notificationIcons ? "已显示通知图标" : "已隐藏通知图标") : "未能修改，请在三星通知设置中调整");
+        } else report(ok && NativeIcons.allowed(owner) ? "已启用原生图标管理" : "未取得系统设置写入权限，可改用 ADB");
         refresh.run();
     }
 

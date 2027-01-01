@@ -16,6 +16,10 @@ record IndicatorPlan(boolean compact, boolean strip, boolean wifi, boolean cell,
                 false, option.test("item_thermal"));
     }
 
+    static IndicatorPlan layout(boolean fixed, boolean duo, boolean alarm, boolean sound) {
+        return new IndicatorPlan(true, false, duo, duo, false, alarm, sound, !fixed, false);
+    }
+
     boolean minute() {
         return clock || shift;
     }
