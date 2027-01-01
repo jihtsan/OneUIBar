@@ -7,6 +7,8 @@ import android.content.IntentFilter;
 import android.net.*;
 import android.net.wifi.WifiInfo;
 import android.os.Build;
+import android.os.SystemClock;
+import io.github.jihtsan.oneuibar.SignalHistory.State;
 import android.telephony.*;
 
 import java.util.LinkedHashMap;
@@ -71,7 +73,7 @@ final class RadioMonitor {
             filter.addAction("android.intent.action.SIM_STATE_CHANGED");
             context.registerReceiver(subscriptionChanges, filter, Context.RECEIVER_EXPORTED);
             observingSlots = true;
-            checkSubscription();
+            checkSubscription(true);
         }
     }
 
@@ -93,7 +95,9 @@ final class RadioMonitor {
         }
     }
 
-    boolean checkSubscription() {
+    boolean checkSubscription() { return checkSubscription(false); }
+
+    private boolean checkSubscription(boolean resumed) {
         if (!observingSlots) return false;
         int preferred = -1, active = -1;
         try {
@@ -103,23 +107,32 @@ final class RadioMonitor {
             // If only one of the data IDs is available, use it.
         }
         int fallback = active >= 0 ? active : preferred;
-        SimSlots next = SimSlots.select(slotId(0, fallback), slotId(1, fallback), active, preferred);
+        int first = slotId(0, fallback), second = slotId(1, fallback);
+        SimSlots next = SimSlots.select(first, second, active, preferred);
         boolean update = !next.equals(slots);
+        SimSlots previous = slots;
         slots = next;
         for (int i = 0; i < callbacks.length; i++) {
-            int id = i == 0 ? slots.first() : slots.second();
             CellCallback old = callbacks[i];
-            if (old != null && old.id == id) continue;
-            unregister(i);
-            if (id < 0) continue;
+            if (old == null) continue;
+            int id = i == 0 ? slots.first() : slots.second();
+            if (old.id != id || old.slot != (id == first ? 0 : 1)) {
+                unregister(i, old.id == first || old.id == second ? State.PAUSE : State.STOP);
+            }
+        }
+        for (int i = 0; i < callbacks.length; i++) {
+            int id = i == 0 ? slots.first() : slots.second();
+            if (id < 0 || callbacks[i] != null) continue;
+            int slot = id == first ? 0 : 1;
+            boolean added = !resumed && id != previous.first() && id != previous.second();
             try {
                 TelephonyManager phone = context.getSystemService(TelephonyManager.class)
                         .createForSubscriptionId(id);
-                callbacks[i] = new CellCallback(phone, id, i);
+                callbacks[i] = new CellCallback(phone, id, i, slot, added);
                 phone.registerTelephonyCallback(context.getMainExecutor(), callbacks[i]);
                 update = true;
             } catch (RuntimeException unavailable) {
-                unregister(i);
+                unregister(i, State.ERROR);
             }
         }
         return update;
@@ -130,7 +143,7 @@ final class RadioMonitor {
     }
 
     private int dots(int row) {
-        return callbacks[row] == null ? -1 : callbacks[row].bars.dots();
+        return callbacks[row] == null ? -1 : callbacks[row].reading.lit();
     }
 
     String diagnostics() {
@@ -138,8 +151,10 @@ final class RadioMonitor {
         for (var callback : callbacks) {
             if (callback == null) continue;
             result.append(" row").append(callback.row + 1).append('=')
-                    .append(callback.bars.samsung() ? "samsung" : "android")
-                    .append('/').append(callback.bars.dots());
+                    .append(callback.reading.bars().samsung() ? "samsung" : "android")
+                    .append('/').append(callback.reading.bars().dots())
+                    .append(" lit=").append(callback.reading.lit())
+                    .append(" state=").append(callback.reading.state());
         }
         return result.toString();
     }
@@ -156,10 +171,11 @@ final class RadioMonitor {
         }
     }
 
-    private void unregister(int row) {
+    private void unregister(int row, State reason) {
         CellCallback old = callbacks[row];
         callbacks[row] = null;
         if (old == null) return;
+        log(old.slot, new SignalHistory.Reading(reason, SignalBars.UNKNOWN, SignalHistory.NO_DBM, false));
         try {
             old.phone.unregisterTelephonyCallback(old);
         } catch (RuntimeException ignored) {
@@ -170,29 +186,76 @@ final class RadioMonitor {
     private void stopCell() {
         if (observingSlots) context.unregisterReceiver(subscriptionChanges);
         observingSlots = false;
-        for (int i = 0; i < callbacks.length; i++) unregister(i);
+        for (int i = 0; i < callbacks.length; i++) unregister(i, State.PAUSE);
         slots = SimSlots.NONE;
     }
 
+    private static void log(int slot, SignalHistory.Reading reading) {
+        SignalHistory.LIVE.record(slot, SystemClock.elapsedRealtime(), System.currentTimeMillis(), reading);
+    }
+
+    @SuppressWarnings("deprecation")
+    private static State registration(ServiceState service) {
+        if (service.getState() == ServiceState.STATE_POWER_OFF) return State.OFF;
+        boolean hasCellularInfo = false;
+        for (NetworkRegistrationInfo info : service.getNetworkRegistrationInfoList()) {
+            if (info.getTransportType() != AccessNetworkConstants.TRANSPORT_TYPE_WWAN) continue;
+            hasCellularInfo = true;
+            if (Build.VERSION.SDK_INT >= 34 ? info.isNetworkRegistered() : info.isRegistered())
+                return State.ONLINE;
+        }
+        if (!hasCellularInfo && service.getState() == ServiceState.STATE_IN_SERVICE) return State.ONLINE;
+        return service.getState() == ServiceState.STATE_EMERGENCY_ONLY ? State.EMERGENCY : State.SEARCH;
+    }
+
+    private static int strength(SignalStrength signal, String radio) {
+        var cells = signal.getCellSignalStrengths();
+        for (CellSignalStrength cell : cells) {
+            if (radio.equals("20") && cell instanceof CellSignalStrengthNr
+                    || radio.equals("14") && cell instanceof CellSignalStrengthLte)
+                return cell.getDbm();
+        }
+        return cells.size() == 1 ? cells.get(0).getDbm() : SignalHistory.NO_DBM;
+    }
+
     private final class CellCallback extends TelephonyCallback
-            implements TelephonyCallback.SignalStrengthsListener, TelephonyCallback.DisplayInfoListener {
+            implements TelephonyCallback.SignalStrengthsListener, TelephonyCallback.DisplayInfoListener,
+            TelephonyCallback.ServiceStateListener {
         private final TelephonyManager phone;
-        private final int id, row;
-        private SignalBars bars = SignalBars.UNKNOWN;
+        private final int id, row, slot;
+        private final SignalHistory.Session session;
+        private SignalHistory.Reading reading;
         private String generation = "";
 
-        CellCallback(TelephonyManager phone, int id, int row) {
+        CellCallback(TelephonyManager phone, int id, int row, int slot, boolean added) {
             this.phone = phone;
             this.id = id;
             this.row = row;
+            this.slot = slot;
+            session = new SignalHistory.Session(added ? SystemClock.elapsedRealtime() : 0);
+            reading = session.reading();
+            log(slot, reading);
+        }
+
+        private void publish() {
+            int before = reading.lit();
+            reading = session.reading();
+            log(slot, reading);
+            if (reading.lit() != before) changed.run();
+        }
+
+        @Override public void onServiceStateChanged(ServiceState service) {
+            if (this != callbacks[row]) return;
+            session.network(registration(service), SystemClock.elapsedRealtime());
+            publish();
         }
 
         @Override public void onSignalStrengthsChanged(SignalStrength signal) {
             if (this != callbacks[row]) return;
-            SignalBars next = SignalBars.read(SAMSUNG ? signal.toString() : null, signal.getLevel());
-            boolean redraw = next.dots() != bars.dots();
-            bars = next;
-            if (redraw) changed.run();
+            String report = SAMSUNG ? signal.toString() : null;
+            session.sample(SignalBars.read(report, signal.getLevel()),
+                    strength(signal, SignalBars.radio(report)), signal.getTimestampMillis());
+            publish();
         }
 
         @Override public void onDisplayInfoChanged(TelephonyDisplayInfo info) {

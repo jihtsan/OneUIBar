@@ -15,6 +15,12 @@ record SignalBars(int dots, boolean samsung) {
     private static final Pattern LEVEL = Pattern.compile(
             "(?:^|[\\s,])(\\w+)Level=([0-5])(?=[\\s,]|$)");
 
+    static String radio(String report) {
+        if (report == null) return "";
+        Matcher bar = REPORT.matcher(report);
+        return bar.find() ? bar.group(2) : "";
+    }
+
     static SignalBars read(String report, int standard) {
         if (report != null) {
             Matcher bar = REPORT.matcher(report);
