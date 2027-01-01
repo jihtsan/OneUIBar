@@ -52,6 +52,7 @@ public final class MainActivity extends Activity {
     public void onCreate(Bundle saved) {
         super.onCreate(saved);
         cfg = new Prefs(this);
+        signalSlot = saved == null ? 0 : saved.getInt("signalSlot");
         page = saved == null ? 0 : saved.getInt("page");
         grant = new GrantFlow(this, this::render);
         root = column();
@@ -96,6 +97,7 @@ public final class MainActivity extends Activity {
     protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
         state.putInt("page", page);
+        state.putInt("signalSlot", signalSlot);
     }
 
     @Override
@@ -130,6 +132,7 @@ public final class MainActivity extends Activity {
         super.onStart();
         BarService.serviceObservers.add(serviceChanged);
         BarService.inkObservers.add(refreshSmart);
+        SignalHistory.LIVE.observers.add(historyChanged);
         Shizuku.addBinderReceivedListenerSticky(connected, main);
         Shizuku.addBinderDeadListener(disconnected, main);
         Shizuku.addRequestPermissionResultListener(permission, main);
@@ -143,6 +146,8 @@ public final class MainActivity extends Activity {
     protected void onStop() {
         BarService.serviceObservers.remove(serviceChanged);
         BarService.inkObservers.remove(refreshSmart);
+        SignalHistory.LIVE.observers.remove(historyChanged);
+        root.removeCallbacks(refreshHistory);
         Shizuku.removeBinderReceivedListener(connected);
         Shizuku.removeBinderDeadListener(disconnected);
         Shizuku.removeRequestPermissionResultListener(permission);
@@ -162,7 +167,7 @@ public final class MainActivity extends Activity {
         if (BarService.active) {
             stopService(s);
         } else if (!Settings.canDrawOverlays(this)) {
-            page = 3;
+            page = 4;
             render();
             overlay();
             return;
@@ -201,8 +206,11 @@ public final class MainActivity extends Activity {
         demo = null;
         samples = null;
         smartStatus = smartButton = null;
+        signalChart = null;
+        signalEvents = null;
+        latest = null;
         tabs.removeAllViews();
-        String[] names = {"样式", "布局", "状态栏", "权限"};
+        String[] names = {"样式", "布局", "状态栏", "信号", "权限"};
         for (int i = 0; i < names.length; i++) {
             final int pos = i;
             tabs.addView(
@@ -222,6 +230,7 @@ public final class MainActivity extends Activity {
         if (page == 0) ringControls();
         else if (page == 1) layoutControls();
         else if (page == 2) stripControls();
+        else if (page == 3) signalControls();
         else accessControls();
         scroll.post(() -> scroll.scrollTo(0, savedY));
     }
@@ -370,7 +379,7 @@ public final class MainActivity extends Activity {
             mode.addView(enabled, new LinearLayout.LayoutParams(-1, -2));
         } else {
             mode.addView(button("授权管理系统图标", MINT, GREEN, () -> {
-                page = 3;
+                page = 4;
                 scroll.scrollTo(0, 0);
                 render();
             }));
@@ -504,6 +513,107 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private int signalSlot;
+    private SignalChart signalChart;
+    private LinearLayout signalEvents;
+    private TextView latest;
+    private final Runnable refreshHistory = this::showHistory;
+    private final Runnable historyChanged = () -> {
+        if (signalChart != null) {
+            root.removeCallbacks(refreshHistory);
+            root.postOnAnimation(refreshHistory);
+        }
+    };
+
+    private void signalControls() {
+        LinearLayout selector = row();
+        space(body, 12);
+        body.addView(selector);
+        for (int slot = 0; slot < 2; slot++) {
+            final int index = slot;
+            boolean selected = slot == signalSlot;
+            selector.addView(button("卡槽 " + (slot + 1), selected ? GREEN : WHITE, selected ? WHITE : MUTED, () -> {
+                signalSlot = index;
+                scroll.scrollTo(0, 0);
+                render();
+            }), weight());
+            if (slot == 0) spaceBetween(selector);
+        }
+        LinearLayout graph = card("信号变化");
+        latest = label("", 14, INK, true);
+        graph.addView(latest);
+        space(graph, 12);
+        LinearLayout legend = row();
+        legend.addView(label("●  强度  dBm", 13, SignalChart.POWER, true), weight());
+        TextView dots = label("●  点亮数  0–5", 13, SignalChart.DOTS, true);
+        dots.setGravity(Gravity.END);
+        legend.addView(dots, weight());
+        graph.addView(legend);
+        signalChart = new SignalChart(this);
+        graph.addView(signalChart, new LinearLayout.LayoutParams(-1, dp(185)));
+        LinearLayout log = card("变化记录");
+        hint(log, "最新变化在上。* 表示旧读数，— 表示无读数。未入网或等待读数更新时不点亮。");
+        log.addView(eventRow(true, "时间", "状态", "dBm", "上报", "亮点"));
+        signalEvents = column();
+        log.addView(signalEvents);
+        hint(log, "每个卡槽仅在内存保留最近 120 条变化。状态栏停止监听时暂停记录。");
+        log.addView(button("清空本卡槽记录", SOFT, GREEN, () -> SignalHistory.LIVE.clear(signalSlot)));
+        showHistory();
+    }
+
+    private void spaceBetween(LinearLayout host) {
+        host.addView(new View(this), new LinearLayout.LayoutParams(dp(8), 1));
+    }
+
+    private LinearLayout eventRow(boolean header, String... columns) {
+        LinearLayout line = row();
+        line.setPadding(0, dp(7), 0, dp(7));
+        float[] widths = {2.55f, 1.8f, 1.15f, 1.65f, 1f};
+        for (int i = 0; i < columns.length; i++) {
+            int color = header ? MUTED : i == 4 ? SignalChart.DOTS : i == 2 ? SignalChart.POWER : INK;
+            TextView cell = label(columns[i], 12, color, header || i == 4);
+            cell.setGravity(i == 0 ? Gravity.START : Gravity.CENTER);
+            line.addView(cell, new LinearLayout.LayoutParams(0, -2, widths[i]));
+        }
+        return line;
+    }
+
+    private void showHistory() {
+        if (signalChart == null) return;
+        var events = SignalHistory.LIVE.events(signalSlot);
+        signalChart.show(events);
+        if (events.isEmpty()) {
+            signalEvents.removeAllViews();
+            latest.setText("暂无记录 · 启用三合一并等待信号变化");
+            return;
+        }
+        Object last = signalEvents.getChildCount() == 0 ? null : signalEvents.getChildAt(0).getTag();
+        int pending = 0;
+        while (pending < events.size() && events.get(events.size() - 1 - pending) != last) pending++;
+        while (signalEvents.getChildCount() > events.size() - pending)
+            signalEvents.removeViewAt(signalEvents.getChildCount() - 1);
+        var clock = new java.text.SimpleDateFormat("HH:mm:ss.SSS", Locale.ROOT);
+        for (int i = events.size() - pending; i < events.size(); i++) {
+            var event = events.get(i);
+            var reading = event.reading();
+            String dbm = reading.dbm() == SignalHistory.NO_DBM ? "—" : String.valueOf(reading.dbm());
+            String source = reading.bars().samsung() ? "三星" : "安卓";
+            String reported = reading.bars().dots() < 0 ? "—" : source + " " + reading.bars().dots() + (reading.stale() ? "*" : "");
+            String lit = reading.lit() < 0 ? "—" : String.valueOf(reading.lit());
+            if (i == events.size() - 1) {
+                latest.setText(reading.state().end() ? reading.state().label :
+                        getString(R.string.signal_latest, reading.state().label, dbm, lit));
+            }
+            LinearLayout line = eventRow(false, clock.format(new Date(event.wallTime())),
+                    reading.status(), dbm, reported, lit);
+            line.setTag(event);
+            signalEvents.addView(line, 0);
+        }
+        for (int i = 0; i < signalEvents.getChildCount(); i++) {
+            signalEvents.getChildAt(i).setBackgroundColor(i % 2 == 0 ? SOFT : WHITE);
+        }
+    }
+
     private void stripControls() {
         if (cfg.layout()) {
             LinearLayout panel = card("正在使用自定义布局");
@@ -586,7 +696,7 @@ public final class MainActivity extends Activity {
                             MINT,
                             GREEN,
                             () -> {
-                                page = 3;
+                                page = 4;
                                 scroll.scrollTo(0, 0);
                                 render();
                             }));
@@ -678,7 +788,7 @@ public final class MainActivity extends Activity {
                                 render();
                             }));
         }
-        hint(recovery, "One UI Bar  0.7.0    ·    本地运行，无联网权限");
+        hint(recovery, "One UI Bar  0.8.0    ·    本地运行，无联网权限");
     }
 
     private void choose(LinearLayout host, String key, String[] names, int def) {
