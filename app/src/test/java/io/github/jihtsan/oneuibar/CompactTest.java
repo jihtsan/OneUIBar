@@ -9,7 +9,7 @@ import org.junit.Test;
 
 public class CompactTest {
     private static CompactState battery(int level, int status, boolean saving) {
-        return new CompactState(level, status, saving, 3, 3, "4G");
+        return new CompactState(level, status, saving, 3, SignalRows.single(3), "4G");
     }
 
     @Test
@@ -30,9 +30,9 @@ public class CompactTest {
 
     @Test
     public void networkFallbacks() {
-        assertEquals("", new CompactState(67, 0, false, 0, 1, "4G").center());
-        assertEquals("5G", new CompactState(67, 0, false, -1, 3, "5G").center());
-        assertEquals("67", new CompactState(67, 0, false, -1, -1, "").center());
+        assertEquals("", new CompactState(67, 0, false, 0, SignalRows.single(1), "4G").center());
+        assertEquals("5G", new CompactState(67, 0, false, -1, SignalRows.single(3), "5G").center());
+        assertEquals("67", new CompactState(67, 0, false, -1, SignalRows.NONE, "").center());
         assertEquals("5G", CompactState.generation(NETWORK_TYPE_NR, 0));
         assertEquals("5G", CompactState.generation(NETWORK_TYPE_LTE, OVERRIDE_NETWORK_TYPE_NR_NSA));
         assertEquals("4G", CompactState.generation(NETWORK_TYPE_LTE, 0));

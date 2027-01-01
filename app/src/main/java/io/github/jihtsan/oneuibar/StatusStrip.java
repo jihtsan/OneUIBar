@@ -8,7 +8,8 @@ import java.util.*;
 final class StatusStrip {
     private final Paint pen = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Map<String, String> labels = new LinkedHashMap<>();
-    private int cellLevel, wifiLevel;
+    private SignalRows cells = SignalRows.NONE;
+    private int wifiLevel;
     private float span;
 
     StatusStrip() {
@@ -17,7 +18,7 @@ final class StatusStrip {
 
     void layout(Prefs prefs, CompactState data, StripEvents events, int temp, float density) {
         labels.clear();
-        cellLevel = data.cell();
+        cells = data.cell();
         wifiLevel = data.wifi();
         for (String key : prefs.order()) {
             if (!prefs.on("item_" + key)) continue;
@@ -25,7 +26,7 @@ final class StatusStrip {
                     switch (key) {
                         case "clock" -> events.time;
                         case "wifi" -> wifiLevel >= 0 ? "wifi" : null;
-                        case "cell" -> cellLevel >= 0 ? "cell" : null;
+                        case "cell" -> cells.count() > 0 ? "cell" : null;
                         case "alarm" -> events.alarm ? "闹钟" : null;
                         case "mode" ->
                                 events.mode == AudioManager.RINGER_MODE_NORMAL
@@ -77,16 +78,17 @@ final class StatusStrip {
         float x = pad;
         for (String value : labels.values()) {
             if (value.equals("cell")) {
-                for (int n = 0; n < 4; n++) {
-                    pen.setAlpha(n < cellLevel ? 255 : 85);
-                    c.drawRoundRect(
-                            x + n * .32f * size,
-                            (.2f - n * .22f) * size,
-                            x + (n * .32f + .21f) * size,
-                            size * .48f,
-                            d,
-                            d,
-                            pen);
+                for (int row = 0; row < cells.count(); row++) {
+                    for (int n = 0; n < SignalBars.COUNT; n++) {
+                        pen.setAlpha(cells.alpha(row, n));
+                        float start = x + n * .26f * size;
+                        if (cells.count() == 1) {
+                            c.drawRoundRect(start, (.2f - n * .17f) * size, start + .17f * size,
+                                    size * .48f, d, d, pen);
+                        } else {
+                            c.drawCircle(start + .09f * size, (row - .5f) * size * .38f, size * .1f, pen);
+                        }
+                    }
                 }
             } else if (value.equals("wifi")) {
                 float cx = x + size * .6f, bottom = size * .42f;
