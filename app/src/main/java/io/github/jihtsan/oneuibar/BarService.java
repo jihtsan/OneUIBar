@@ -2,6 +2,7 @@ package io.github.jihtsan.oneuibar;
 
 import static android.view.WindowManager.LayoutParams;
 
+import android.animation.ValueAnimator;
 import android.app.*;
 import android.content.*;
 import android.content.res.Configuration;
@@ -15,13 +16,19 @@ import java.util.List;
 public final class BarService extends Service {
     private static final String CHANNEL = "one-ui-bar", STOP = "stop";
     static boolean active;
+    static boolean restored;
+    static final java.util.Set<Runnable> serviceObservers = new java.util.HashSet<>();
+    private static final String DATA_SIM_CHANGED =
+            "android.intent.action.ACTION_DEFAULT_DATA_SUBSCRIPTION_CHANGED";
     static final java.util.Set<Runnable> inkObservers = new java.util.HashSet<>();
     static int detectedInk = StatusAppearance.UNKNOWN;
     private Prefs prefs;
     private WindowManager manager;
     private Indicator indicator;
     private boolean registered;
-    private final Handler ui = new Handler(Looper.getMainLooper());
+    private void notifyState() {
+        for (Runnable observer : serviceObservers) observer.run();
+    }
     private final SharedPreferences.OnSharedPreferenceChangeListener changes =
             (p, k) -> {
                 if (k != null && k.equals("edited_slots")) return;
@@ -30,7 +37,7 @@ public final class BarService extends Service {
                         android.widget.Toast.makeText(
                                         this, "图标设置失败，请检查授权", android.widget.Toast.LENGTH_LONG)
                                 .show();
-                    indicator.refresh();
+                    if (k == null || !k.startsWith("hide_")) indicator.requestUpdate();
                 }
             };
     private final BroadcastReceiver events =
@@ -38,16 +45,20 @@ public final class BarService extends Service {
                 @Override
                 public void onReceive(Context c, Intent intent) {
                     if (indicator == null) return;
-                    if (Intent.ACTION_BATTERY_CHANGED.equals(intent.getAction())) {
-                        indicator.level =
-                                Geometry.charge(
-                                        intent.getIntExtra(BatteryManager.EXTRA_LEVEL, 0),
-                                        intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100));
-                        indicator.temp = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1);
-                        indicator.status = intent.getIntExtra(BatteryManager.EXTRA_STATUS,
-                                BatteryManager.BATTERY_STATUS_UNKNOWN);
+                    String action = intent.getAction();
+                    if (Intent.ACTION_SCREEN_OFF.equals(action)) {
+                        indicator.pause();
+                    } else if (DATA_SIM_CHANGED.equals(action)
+                            || android.telephony.SubscriptionManager.ACTION_DEFAULT_SUBSCRIPTION_CHANGED.equals(action)
+                            || Intent.ACTION_AIRPLANE_MODE_CHANGED.equals(action)) {
+                        if (indicator.plan.cell()) {
+                            indicator.radios.checkSubscription();
+                            indicator.contentChanged();
+                        }
+                    } else if (!NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED.equals(action)
+                            || (!indicator.watchingDnd && indicator.plan.compact() && !prefs.on("ignore_dnd"))) {
+                        indicator.requestUpdate();
                     }
-                    indicator.refresh();
                 }
             };
 
@@ -108,21 +119,21 @@ public final class BarService extends Service {
             return START_NOT_STICKY;
         }
         prefs.p.registerOnSharedPreferenceChangeListener(changes);
-        IntentFilter filter = new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
+        IntentFilter filter = new IntentFilter(Intent.ACTION_SCREEN_ON);
         for (String action :
                 List.of(
-                        Intent.ACTION_SCREEN_ON,
                         Intent.ACTION_SCREEN_OFF,
-                        Intent.ACTION_TIME_TICK,
+                        DATA_SIM_CHANGED,
                         PowerManager.ACTION_POWER_SAVE_MODE_CHANGED,
                         NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED,
                         android.telephony.SubscriptionManager.ACTION_DEFAULT_SUBSCRIPTION_CHANGED,
                         Intent.ACTION_AIRPLANE_MODE_CHANGED,
-                        Intent.ACTION_CONFIGURATION_CHANGED,
                         Intent.ACTION_USER_PRESENT)) filter.addAction(action);
         registerReceiver(events, filter, RECEIVER_NOT_EXPORTED);
         registered = true;
         NativeIcons.sync(this, true);
+        indicator.requestUpdate();
+        notifyState();
         return START_STICKY;
     }
 
@@ -146,23 +157,23 @@ public final class BarService extends Service {
             LayoutParams params = (LayoutParams) indicator.getLayoutParams();
             params.height = overlayHeight();
             manager.updateViewLayout(indicator, params);
-            indicator.post(indicator.update);
+            indicator.requestUpdate();
         }
     }
 
     @Override
     public void onDestroy() {
         active = false;
-        ui.removeCallbacksAndMessages(null);
         if (registered) unregisterReceiver(events);
         if (prefs != null) prefs.p.unregisterOnSharedPreferenceChangeListener(changes);
-        NativeIcons.sync(this, false);
+        restored = NativeIcons.sync(this, false);
         if (indicator != null) {
+            indicator.pause();
             indicator.appearance.dispose();
-            indicator.radios.stop();
             if (indicator.isAttachedToWindow()) manager.removeViewImmediate(indicator);
         }
         indicator = null;
+        notifyState();
         super.onDestroy();
     }
 
@@ -173,19 +184,70 @@ public final class BarService extends Service {
 
     @Override
     protected void dump(java.io.FileDescriptor fd, java.io.PrintWriter out, String[] args) {
-        if (indicator != null) out.println(indicator.appearance.diagnostics());
+        if (indicator != null) {
+            out.println(indicator.appearance.diagnostics());
+            out.println("indicator: visible=" + indicator.enabled + " draws=" + indicator.draws
+                    + " stripLayouts=" + indicator.stripLayouts + " animated=" + indicator.framePending
+                    + " " + indicator.plan);
+        }
     }
 
     private final class Indicator extends View {
         final float dp = getResources().getDisplayMetrics().density;
         final Ring ring = new Ring();
-        final StatusStrip strip = new StatusStrip(BarService.this);
+        final StatusStrip strip = new StatusStrip();
+        private IndicatorPlan plan = IndicatorPlan.NONE;
+        private final StripEvents stripEvents = new StripEvents(BarService.this, this::contentChanged);
+        private int draws, stripLayouts;
+        private boolean enabled, framePending;
+        private final Runnable frame = () -> {
+            framePending = false;
+            if (enabled) invalidate();
+        };
+        private final BroadcastReceiver battery = new BroadcastReceiver() {
+            @Override public void onReceive(Context context, Intent intent) {
+                if (!enabled) return;
+                int next = Geometry.charge(intent.getIntExtra(BatteryManager.EXTRA_LEVEL, 0),
+                        intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100));
+                int heat = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1);
+                int state = intent.getIntExtra(BatteryManager.EXTRA_STATUS,
+                        BatteryManager.BATTERY_STATUS_UNKNOWN);
+                boolean changed = plan.batteryChanged(level, next, temp, heat, status, state);
+                level = next;
+                temp = heat;
+                status = state;
+                if (changed) contentChanged();
+            }
+        };
         private int level, temp = -1;
         private int status = BatteryManager.BATTERY_STATUS_UNKNOWN;
-        private boolean enabled;
         private final CompactGlyph glyph = new CompactGlyph();
-        private final RadioMonitor radios = new RadioMonitor(BarService.this, this::invalidate);
-        private boolean saving, dnd;
+        private final RadioMonitor radios = new RadioMonitor(BarService.this, this::contentChanged);
+        private boolean saving, dnd, watchingDnd;
+        // Some firmware restricts the interruption-filter broadcast to DND policy holders.
+        private final android.database.ContentObserver dndChanges =
+                new android.database.ContentObserver(new Handler(Looper.getMainLooper())) {
+                    @Override public void onChange(boolean selfChange) {
+                        if (enabled && watchingDnd) requestUpdate();
+                    }
+                };
+
+        private void watchDnd(boolean needed) {
+            if (needed == watchingDnd) return;
+            if (!needed) {
+                getContentResolver().unregisterContentObserver(dndChanges);
+                watchingDnd = false;
+                return;
+            }
+            try {
+                getContentResolver().registerContentObserver(
+                        Settings.Global.getUriFor("zen_mode"), false, dndChanges);
+                watchingDnd = true;
+            } catch (SecurityException unavailable) {
+                // Keep the broadcast and the initial public NotificationManager reading.
+            }
+        }
+
         private final DynamicInk appearance = new DynamicInk(BarService.this, ink -> {
             if (detectedInk == ink) return;
             detectedInk = ink;
@@ -194,12 +256,50 @@ public final class BarService extends Service {
         });
         private float cx, cy;
         private final Runnable update = this::refresh;
+        private boolean barsVisible = true;
+
+        void requestUpdate() {
+            removeCallbacks(update);
+            post(update);
+        }
+
+        void contentChanged() {
+            if (!enabled) return;
+            if (plan.strip()) {
+                strip.layout(prefs, radios.snapshot(level, status, saving), stripEvents, temp, dp);
+                stripLayouts++;
+            }
+            invalidate();
+        }
+
+        private void cancelFrame() {
+            if (framePending) removeCallbacks(frame);
+            framePending = false;
+        }
+
+        void pause() {
+            removeCallbacks(update);
+            cancelFrame();
+            if (!enabled) return;
+            enabled = false;
+            unregisterReceiver(battery);
+            watchDnd(false);
+            plan = IndicatorPlan.NONE;
+            appearance.hide();
+            radios.configure(plan);
+            stripEvents.configure(plan);
+            invalidate();
+        }
 
         Indicator() {
             super(BarService.this);
             setOnApplyWindowInsetsListener(
                     (v, insets) -> {
-                        post(update);
+                        boolean visible = insets.isVisible(WindowInsets.Type.statusBars());
+                        if (barsVisible != visible) {
+                            barsVisible = visible;
+                            requestUpdate();
+                        }
                         return insets;
                     });
         }
@@ -207,35 +307,57 @@ public final class BarService extends Service {
         @Override
         protected void onSizeChanged(int w, int h, int oldW, int oldH) {
             super.onSizeChanged(w, h, oldW, oldH);
-            post(update);
+            requestUpdate();
+        }
+
+        @Override
+        public void onVisibilityAggregated(boolean visible) {
+            super.onVisibilityAggregated(visible);
+            if (visible) requestUpdate();
+            else pause();
         }
 
         @Override
         protected void onDetachedFromWindow() {
-            removeCallbacks(update);
+            pause();
             super.onDetachedFromWindow();
         }
 
         void refresh() {
-            ui.removeCallbacks(update);
             if (!isAttachedToWindow() || !active || indicator != this) return;
             if (!Settings.canDrawOverlays(BarService.this)) {
                 stopSelf();
                 return;
             }
+            PowerManager power = getSystemService(PowerManager.class);
             WindowInsets insets = getRootWindowInsets();
-            int rotation = getDisplay().getRotation();
-            boolean landscape = getWidth() > manager.getCurrentWindowMetrics().getBounds().height();
-            enabled =
-                    getSystemService(PowerManager.class).isInteractive()
-                            && (!landscape || !prefs.on("landscape"))
-                            && (!prefs.on("fullscreen")
-                                    || insets == null
-                                    || insets.isVisible(WindowInsets.Type.statusBars()));
-            if (!enabled || !prefs.compact() || !prefs.smart()) appearance.hide();
-            if (enabled && prefs.compact()) {
-                saving = getSystemService(PowerManager.class).isPowerSaveMode();
-                int filter = getSystemService(NotificationManager.class).getCurrentInterruptionFilter();
+            boolean landscape = getResources().getConfiguration().orientation
+                    == Configuration.ORIENTATION_LANDSCAPE;
+            if (!power.isInteractive() || !isShown() || getWindowVisibility() != VISIBLE
+                    || (landscape && prefs.on("landscape"))
+                    || (prefs.on("fullscreen") && insets != null
+                            && !insets.isVisible(WindowInsets.Type.statusBars()))) {
+                pause();
+                return;
+            }
+            if (!enabled) {
+                enabled = true;
+                registerReceiver(battery, new IntentFilter(Intent.ACTION_BATTERY_CHANGED),
+                        RECEIVER_NOT_EXPORTED);
+            }
+            saving = power.isPowerSaveMode();
+            plan = IndicatorPlan.visible(prefs.compact(), prefs.on("strip"), prefs.on("fixed"), prefs::on);
+            stripEvents.configure(plan);
+            radios.configure(plan);
+            boolean avoidDnd = plan.compact() && !prefs.on("ignore_dnd")
+                    && prefs.number("compact_side", 1) == 1;
+            watchDnd(avoidDnd);
+            if (!plan.compact() || !prefs.smart()) appearance.hide();
+            if (plan.compact()) {
+                cancelFrame();
+                int filter = avoidDnd
+                        ? getSystemService(NotificationManager.class).getCurrentInterruptionFilter()
+                        : NotificationManager.INTERRUPTION_FILTER_ALL;
                 dnd = filter != NotificationManager.INTERRUPTION_FILTER_ALL
                         && filter != NotificationManager.INTERRUPTION_FILTER_UNKNOWN;
                 if (prefs.smart()) {
@@ -243,11 +365,10 @@ public final class BarService extends Service {
                     Geometry.Center point = compactCenter(-1);
                     appearance.show(Math.round(point.x() * dp), Math.round(point.y() * dp));
                 }
-                radios.start();
                 invalidate();
                 return;
             }
-            radios.stop();
+            int rotation = getDisplay().getRotation();
             float x = getWidth() / 2f, y = dp * 20;
             DisplayCutout cutout =
                     manager.getCurrentWindowMetrics().getWindowInsets().getDisplayCutout();
@@ -260,15 +381,7 @@ public final class BarService extends Service {
                     Geometry.place(x, y, rotation, prefs.x() * dp / 4, prefs.y() * dp / 4);
             cx = origin.x();
             cy = origin.y();
-            if (enabled && prefs.on("strip")) {
-                try {
-                    strip.sample(prefs, level, temp, dp);
-                } catch (RuntimeException unavailable) {
-                    prefs.set("strip", false);
-                }
-                ui.postDelayed(update, 4000);
-            }
-            invalidate();
+            contentChanged();
         }
 
         private Geometry.Center compactCenter(long minute) {
@@ -281,7 +394,8 @@ public final class BarService extends Service {
         @Override
         protected void onDraw(Canvas c) {
             if (!enabled) return;
-            if (prefs.compact()) {
+            draws++;
+            if (plan.compact()) {
                 float size = prefs.number("compact_size", 32);
                 Geometry.Center center = compactCenter(
                         prefs.on("fixed") ? -1 : SystemClock.elapsedRealtime() / 60000);
@@ -291,6 +405,8 @@ public final class BarService extends Service {
                 return;
             }
             boolean charging = status == BatteryManager.BATTERY_STATUS_CHARGING;
+            int motion = IndicatorPlan.motion(prefs.number("anim", 0), charging, level, saving,
+                    ValueAnimator.areAnimatorsEnabled());
             float r = prefs.radius() * dp / 4;
             ring.draw(
                     c,
@@ -301,9 +417,13 @@ public final class BarService extends Service {
                     prefs.accent(),
                     level,
                     charging,
-                    prefs.number("anim", 0));
-            if (prefs.on("strip")) strip.paint(c, prefs, dp, cy, r);
-            if (charging && prefs.number("anim", 0) != 2) postInvalidateDelayed(42);
+                    motion);
+            if (plan.strip()) strip.paint(c, prefs, dp, cy, r);
+            if (motion == 2) cancelFrame();
+            else if (!framePending) {
+                framePending = true;
+                postOnAnimationDelayed(frame, motion == 0 ? 40 : 80);
+            }
         }
     }
 }

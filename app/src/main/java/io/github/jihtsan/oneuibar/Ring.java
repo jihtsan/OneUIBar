@@ -4,6 +4,7 @@ import android.graphics.*;
 import android.os.SystemClock;
 
 final class Ring {
+    static final long CYCLE_MS = 2100L;
     private final Paint pen = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF oval = new RectF();
 
@@ -27,7 +28,8 @@ final class Ring {
         pen.setColor(0x4affffff);
         canvas.drawOval(oval, pen);
         float sweep = level * 3.6f;
-        float phase = (SystemClock.uptimeMillis() % 2100L) / 2100f;
+        float phase = charging && animation != 2
+                ? (SystemClock.uptimeMillis() % CYCLE_MS) / (float) CYCLE_MS : 0;
         pen.setColor(!charging && level <= 15 ? 0xFFFF7866 : color);
         if (charging && animation == 1)
             pen.setAlpha((int) (192 + 63 * Math.cos(phase * Math.PI * 2)));

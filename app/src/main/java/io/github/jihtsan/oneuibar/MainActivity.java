@@ -30,6 +30,14 @@ public final class MainActivity extends Activity {
     private Preview demo;
     private View samples;
     private TextView power, state, smartStatus, smartButton;
+    private boolean recovering;
+    private final Runnable serviceChanged = () -> {
+        if (recovering && !BarService.active) {
+            recovering = false;
+            message(BarService.restored ? "已还原" : "请先恢复授权");
+        }
+        render();
+    };
     private final Runnable refreshSmart = this::showSmartStatus;
     private final Shizuku.OnBinderReceivedListener connected = this::showSmartStatus;
     private final Shizuku.OnBinderDeadListener disconnected = this::showSmartStatus;
@@ -100,21 +108,27 @@ public final class MainActivity extends Activity {
             new BroadcastReceiver() {
                 @Override
                 public void onReceive(Context context, Intent now) {
-                    battery =
+                    int next =
                             Geometry.charge(
                                     now.getIntExtra(BatteryManager.EXTRA_LEVEL, 0),
                                     now.getIntExtra(BatteryManager.EXTRA_SCALE, 100));
-                    temperature = now.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1);
-                    charging = now.getIntExtra(BatteryManager.EXTRA_STATUS, 0)
+                    int heat = now.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1);
+                    boolean nextCharging = now.getIntExtra(BatteryManager.EXTRA_STATUS, 0)
                             == BatteryManager.BATTERY_STATUS_CHARGING;
-                    updateTitle();
-                    if (demo != null) demo.invalidate();
+                    boolean changed = battery != next;
+                    boolean previewChanged = changed || temperature != heat || charging != nextCharging;
+                    battery = next;
+                    temperature = heat;
+                    charging = nextCharging;
+                    if (changed) updateTitle();
+                    if (demo != null && previewChanged) demo.invalidate();
                 }
             };
 
     @Override
     protected void onStart() {
         super.onStart();
+        BarService.serviceObservers.add(serviceChanged);
         BarService.inkObservers.add(refreshSmart);
         Shizuku.addBinderReceivedListenerSticky(connected, main);
         Shizuku.addBinderDeadListener(disconnected, main);
@@ -127,6 +141,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onStop() {
+        BarService.serviceObservers.remove(serviceChanged);
         BarService.inkObservers.remove(refreshSmart);
         Shizuku.removeBinderReceivedListener(connected);
         Shizuku.removeBinderDeadListener(disconnected);
@@ -158,8 +173,6 @@ public final class MainActivity extends Activity {
                 message("系统未允许启动，请检查悬浮窗权限");
             }
         }
-        main.postDelayed(this::render, 450);
-        main.postDelayed(this::updateTitle, 1500);
     }
 
     private void overlay() {
@@ -276,7 +289,7 @@ public final class MainActivity extends Activity {
         colors.addView(palette);
         space(colors, 13);
         choose(colors, "anim", Prefs.MOTIONS, 0);
-        hint(colors, "预览会演示充电动画。实际圆环仅在充电时播放，电量低于或等于 15% 且未充电时变为珊瑚红。");
+        hint(colors, "预览播放一轮，点按可重播。实际圆环仅在充电时播放，省电模式下静止。电量低于或等于 15% 且未充电时变为珊瑚红。");
     }
 
     private void compactControls() {
@@ -479,13 +492,11 @@ public final class MainActivity extends Activity {
                         SOFT,
                         GREEN,
                         () -> {
-                            stopService(new Intent(this, BarService.class));
-                            main.postDelayed(
-                                    () -> {
-                                        message(NativeIcons.sync(this, false) ? "已还原" : "请先恢复授权");
-                                        render();
-                                    },
-                                    350);
+                            recovering = stopService(new Intent(this, BarService.class));
+                            if (!recovering) {
+                                message(NativeIcons.sync(this, false) ? "已还原" : "请先恢复授权");
+                                render();
+                            }
                         }));
         if (NativeIcons.allowed(this) && NativeIcons.outsideBattery(this)) {
             hint(recovery, "检测到其他工具隐藏了电池。需要接管或还原时，可单独清除此项。");
@@ -500,7 +511,7 @@ public final class MainActivity extends Activity {
                                 render();
                             }));
         }
-        hint(recovery, "One UI Bar  0.4.0    ·    本地运行，无联网权限");
+        hint(recovery, "One UI Bar  0.5.0    ·    本地运行，无联网权限");
     }
 
     private void choose(LinearLayout host, String key, String[] names, int def) {
@@ -642,18 +653,47 @@ public final class MainActivity extends Activity {
         private final Ring ring = new Ring();
         private final Paint pen = new Paint(Paint.ANTI_ALIAS_FLAG);
 
+        private final Runnable frame = this::invalidate;
+        private final Rect visible = new Rect();
+        private long until;
+
+        private void replay() {
+            removeCallbacks(frame);
+            boolean allow = !getSystemService(PowerManager.class).isPowerSaveMode()
+                    && android.animation.ValueAnimator.areAnimatorsEnabled();
+            until = allow ? SystemClock.uptimeMillis() + Ring.CYCLE_MS : 0;
+            invalidate();
+        }
+
+        @Override public void onVisibilityAggregated(boolean shown) {
+            super.onVisibilityAggregated(shown);
+            if (shown) replay();
+            else {
+                until = 0;
+                removeCallbacks(frame);
+            }
+        }
+
+        @Override protected void onDetachedFromWindow() {
+            removeCallbacks(frame);
+            super.onDetachedFromWindow();
+        }
+
         Preview() {
             super(MainActivity.this);
+            setOnClickListener(v -> replay());
             GradientDrawable bg =
                     new GradientDrawable(
                             GradientDrawable.Orientation.TL_BR, new int[] {0xff14352f, 0xff184d48});
             bg.setCornerRadius(dp(24));
             setBackground(bg);
-            setContentDescription("充电动画预览");
+            setContentDescription("充电动画预览，点按重播");
         }
 
         @Override
         protected void onDraw(Canvas c) {
+            int motion = SystemClock.uptimeMillis() < until && getLocalVisibleRect(visible)
+                    ? cfg.number("anim", 0) : 2;
             float h = getHeight() / 2f;
             float x = getWidth() * .755f,
                     scale = getResources().getDisplayMetrics().density * 2.15f;
@@ -668,7 +708,7 @@ public final class MainActivity extends Activity {
                     cfg.accent(),
                     battery,
                     true,
-                    cfg.number("anim", 0));
+                    motion);
             pen.setColor(0xffb5e9d8);
             pen.setTextSize(dp(13));
             pen.setFakeBoldText(false);
@@ -686,7 +726,8 @@ public final class MainActivity extends Activity {
                     dp(21),
                     h + dp(36),
                     pen);
-            if (cfg.number("anim", 0) != 2) postInvalidateDelayed(45);
+            removeCallbacks(frame);
+            if (motion != 2 && battery > 0) postOnAnimationDelayed(frame, motion == 0 ? 40 : 80);
         }
     }
 

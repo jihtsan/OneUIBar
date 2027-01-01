@@ -8,7 +8,7 @@ import android.telephony.*;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-/** Main-thread subscriptions exist only while the compact indicator is visible. */
+/** Main-thread subscriptions exist only for visible network indicators. */
 final class RadioMonitor {
     private final Context context;
     private final Runnable changed;
@@ -18,6 +18,7 @@ final class RadioMonitor {
     private CellCallback cellCallback;
     private TelephonyManager phone;
     private int subscription = SubscriptionManager.INVALID_SUBSCRIPTION_ID;
+    private boolean showType;
     private int cell = -1;
     private String generation = "";
 
@@ -27,14 +28,20 @@ final class RadioMonitor {
         networks = context.getSystemService(ConnectivityManager.class);
     }
 
-    CompactState snapshot(int level, int status, boolean saving) {
+    private int wifiLevel() {
         int wifi = -1;
         for (int strength : strengths.values()) wifi = Math.max(wifi, strength);
-        return new CompactState(level, status, saving, wifi, cell, generation);
+        return wifi;
     }
 
-    void start() {
-        if (wifiCallback == null) {
+    CompactState snapshot(int level, int status, boolean saving) {
+        return new CompactState(level, status, saving, wifiLevel(), cell, generation);
+    }
+
+    void configure(IndicatorPlan plan) {
+        showType = plan.compact();
+        if (!plan.wifi()) stopWifi();
+        else if (wifiCallback == null) {
             NetworkRequest request = new NetworkRequest.Builder()
                     .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
                     .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build();
@@ -46,6 +53,11 @@ final class RadioMonitor {
                 wifiCallback = null;
             }
         }
+        if (!plan.cell()) stopCell();
+        else if (cellCallback == null) checkSubscription();
+    }
+
+    void checkSubscription() {
         try {
             int id = SubscriptionManager.getDefaultDataSubscriptionId();
             if (cellCallback != null && subscription == id) return;
@@ -62,7 +74,7 @@ final class RadioMonitor {
         }
     }
 
-    void stop() {
+    private void stopWifi() {
         if (wifiCallback != null) {
             try {
                 networks.unregisterNetworkCallback(wifiCallback);
@@ -72,7 +84,6 @@ final class RadioMonitor {
             wifiCallback = null;
             strengths.clear();
         }
-        stopCell();
     }
 
     private void stopCell() {
@@ -94,6 +105,7 @@ final class RadioMonitor {
         @Override
         public void onSignalStrengthsChanged(SignalStrength signal) {
             if (this != cellCallback) return;
+            if (cell == signal.getLevel()) return;
             cell = signal.getLevel();
             changed.run();
         }
@@ -101,8 +113,10 @@ final class RadioMonitor {
         @Override
         public void onDisplayInfoChanged(TelephonyDisplayInfo info) {
             if (this != cellCallback) return;
-            generation = CompactState.generation(info.getNetworkType(), info.getOverrideNetworkType());
-            changed.run();
+            String next = CompactState.generation(info.getNetworkType(), info.getOverrideNetworkType());
+            if (generation.equals(next)) return;
+            generation = next;
+            if (showType && wifiLevel() < 0) changed.run();
         }
     }
 
@@ -110,16 +124,20 @@ final class RadioMonitor {
         @Override
         public void onCapabilitiesChanged(Network network, NetworkCapabilities caps) {
             if (this != wifiCallback) return;
+            int previous = wifiLevel();
             int dbm = caps.getTransportInfo() instanceof WifiInfo info
                     ? info.getRssi() : caps.getSignalStrength();
             if (dbm <= -127 || dbm >= 0) strengths.remove(network);
             else strengths.put(network, Math.max(0, Math.min(3, (dbm + 95) / 10)));
-            changed.run();
+            if (previous != wifiLevel()) changed.run();
         }
 
         @Override
         public void onLost(Network network) {
-            if (this == wifiCallback && strengths.remove(network) != null) changed.run();
+            if (this != wifiCallback) return;
+            int previous = wifiLevel();
+            strengths.remove(network);
+            if (previous != wifiLevel()) changed.run();
         }
     }
 }
