@@ -28,13 +28,12 @@ public class SafeAreaTest {
     }
 
     @Test public void allSubsetsStayWithinOneSegmentOrReturnCriticalItems() {
-        var order = order("SPEED,DUO,NFC");
         for (int mask = 0; mask < 1 << values().length; mask++) {
-            var active = EnumSet.noneOf(LayoutItem.class);
+            var active = EnumSet.of(DUO);
             for (var item : values()) if ((mask & (1 << item.ordinal())) != 0) active.add(item);
             for (int width : new int[]{0, 20, 60, 128, 260}) {
                 var room = new SafeArea.Band(215, 215 + width);
-                var row = fit(order, active, room, 15, 26, 32, 5, true);
+                var row = fit(active, room, 15, 26, 5);
                 float x = 215;
                 var union = EnumSet.noneOf(LayoutItem.class);
                 for (var slot : row.items()) {
@@ -44,20 +43,14 @@ public class SafeAreaTest {
                     assertTrue(union.add(slot.item()));
                 }
                 if (row.restore()) assertTrue(union.isEmpty());
-                else for (var key : List.of(VPN, PLANE, HOTSPOT, DUO))
-                    if (active.contains(key)) assertTrue(union.contains(key));
+                else {
+                    assertEquals(DUO, row.items().get(row.items().size()-1).item());
+                    assertEquals(room.right(), x, .001f);
+                    assertTrue(width >= 26);
+                }
                 union.addAll(row.omitted());
                 assertEquals(active, union);
             }
-        }
-    }
-
-    @Test public void inwardDriftNeverCrossesAnObstacle() {
-        for (int minute = 0; minute < 24; minute++) {
-            float dx = SafeArea.drift(.4f, true, minute);
-            assertTrue(dx <= 0 && dx >= -.4f);
-            assertEquals(-dx, SafeArea.drift(.4f, false, minute), 0);
-            assertEquals(0, SafeArea.drift(0, true, minute), 0);
         }
     }
 
@@ -65,16 +58,8 @@ public class SafeAreaTest {
         for (int side : new int[]{0, 1}) {
             var result = SafeArea.solve(320, 22, 22, 140, side, List.of(CAMERA, PRIVACY));
             assertTrue(result.room().width() < 44);
-            assertTrue(fit(order(""), Set.of(DUO), result.room(), 15, 44, 32, 5, true).restore());
+            assertTrue(fit(Set.of(DUO), result.room(), 15, 44, 5).restore());
         }
-    }
-
-    @Test public void disablingSimplificationRestoresInsteadOfClipping() {
-        assertTrue(fit(order(""), Set.of(DUO, SPEED), new SafeArea.Band(0, 52),
-                15, 26, 32, 5, false).restore());
-        assertFalse(managedSlots(Set.of(NFC, POWER, DATA)).contains("nfc"));
-        for (var key : List.of("camera", "microphone", "location", "screen_record", "cast"))
-            assertFalse(managedSlots(Set.of()).contains(key));
     }
 
     private SamsungBounds parse(String input) throws IOException {
@@ -85,11 +70,20 @@ public class SafeAreaTest {
         String base = "Bar{aaa V.E...... ........ 0,0-1440,149 #abc com.android.systemui:id/status_bar}\n"
                 + "Layout{bb V.E...... ........ 1319,0-1388,117 #abc com.android.systemui:id/system_icon_area}\n";
         String speed = "Speed{cc V.E...... ......ID 0,27-69,89 #abc com.android.systemui:id/networkSpeed}";
-        assertEquals(new SamsungBounds(1440, 0, 121, 69), parse(base + speed));
+        assertEquals(new SamsungBounds(1440, 0, 121, 69, false), parse(base + speed));
         assertEquals(0, parse(base + speed.replace("V.E", "G.E")).speed());
         assertEquals(SamsungBounds.NONE, parse(speed));
         assertEquals(SamsungBounds.NONE, parse(base + base));
         assertEquals(SamsungBounds.NONE, parse(base.replace("1388", "1900")));
+    }
+
+    @Test public void privacyAreaRequiresExplicitlyEmptyList() throws Exception {
+        String base = "Bar{aaa V.E...... ........ 0,0-1440,149 #abc com.android.systemui:id/status_bar}\n"
+                + "Layout{bb V.E...... ........ 1388,0-1388,117 #abc com.android.systemui:id/system_icon_area}\n"
+                + "  PrivacyItemController state:\n      Privacy Items:\n";
+        assertFalse(parse(base).privacyClear());
+        assertFalse(parse(base + "   item\n     Callbacks:").privacyClear());
+        assertTrue(parse(base + "     Callbacks:").privacyClear());
     }
 
     @Test public void speedUsesElapsedTimeAndRebasesAfterCounterReset() {

@@ -40,10 +40,6 @@ final class SafeArea {
         return new Result(width, best, List.copyOf(blocks), why.toString());
     }
 
-    static float drift(float free, boolean right, long minute) {
-        return (right ? -1 : 1) * Math.max(0, Math.min(free, minute / 2 % 3 * .5f));
-    }
-
     // A measured group already includes every native icon. Only add missing text headroom.
     static float nativeEdge(float measured, float speedWidth, float reserve, float estimate) {
         float observed = measured + Math.max(0, reserve - speedWidth);

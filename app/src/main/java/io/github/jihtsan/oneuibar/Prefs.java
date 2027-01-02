@@ -6,14 +6,7 @@ import android.os.Build;
 
 final class Prefs {
     static final int[] PALETTE = {0xFF5EE6B7, 0xFF8AB9FF, 0xFFFFC575, 0xFFE5B1FF, 0xFFFFFFFF};
-    static final String[] KEYS = {"clock", "wifi", "cell", "mode", "alarm", "percent", "thermal"};
-    static final String[] LABELS = {"时间", "无线网络", "蜂窝网络", "声音模式", "闹钟", "电量百分比", "电池温度"};
-    static final String ORDER = String.join(",", KEYS);
     static final String[] MOTIONS = {"追光", "呼吸", "静态"};
-    static final String[] SLOTS = {
-        "battery_icon", "clock", "wifi", "mobile", "volume", "alarm_clock"
-    };
-    static final String[] SOURCES = {"三星电池与数字", "时钟", "Wi-Fi", "移动网络", "声音模式", "闹钟"};
     static final boolean S26 = Build.MODEL.startsWith("SM-S948");
     final SharedPreferences p;
 
@@ -26,33 +19,26 @@ final class Prefs {
     }
 
     boolean on(String name) {
-        return p.getBoolean(name, name.equals("avoid") || name.equals("simplify") || name.equals("fullscreen") || name.startsWith("item_"));
-    }
-
-    String[] order() {
-        return p.getString("order", ORDER).split(",");
+        return p.getBoolean(name, name.equals("fullscreen"));
     }
 
     boolean compact() {
         return number("style", 0) == 1;
     }
 
-    String hideKey(String slot) {
-        return compact() && (slot.equals("wifi") || slot.equals("mobile"))
-                ? "hide_compact_" + slot : "hide_" + slot;
+    boolean duo() {
+        return compact() && p.getBoolean("duo", !on("layout") || p.getBoolean("row_DUO", true));
     }
 
-    boolean layout() {
-        return compact() && on("layout");
+    boolean time() {
+        return p.getBoolean("show_time", !on("hide_clock"));
     }
 
-    boolean shows(LayoutItem item) {
-        return p.getBoolean(item.key(), item.defaultOn);
+    boolean status() {
+        return p.getBoolean("show_status", !on("layout"));
     }
 
-    java.util.List<LayoutItem> layoutOrder() {
-        return LayoutItem.order(p.getString("row_order", ""));
-    }
+    BarClock clock() { return BarClock.at(number("clock_format", 0)); }
 
     boolean smart() {
         return number("ink", 0) == 0;

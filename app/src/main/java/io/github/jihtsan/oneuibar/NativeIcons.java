@@ -10,6 +10,14 @@ import java.util.*;
 final class NativeIcons {
     private static final String FIELD = "icon_blacklist", OWNED = "edited_slots";
 
+    static int notificationStyle(Context c) {
+        try {
+            return Settings.System.getInt(c.getContentResolver(), "simple_status_bar", -1);
+        } catch (SecurityException unavailable) {
+            return -1;
+        }
+    }
+
     static boolean allowed(Context c) {
         return c.checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS)
                 == PackageManager.PERMISSION_GRANTED;
@@ -32,19 +40,13 @@ final class NativeIcons {
     }
 
     static boolean restore(Context c) {
-        return sync(c, false, Set.of());
+        BarOverrides.restore(c);
+        return sync(c, Set.of());
     }
 
-    static boolean sync(Context c, boolean active, Set<LayoutItem> keepNative) {
+    static boolean sync(Context c, Set<String> wanted) {
         Prefs cfg = new Prefs(c);
         Set<String> owned = cfg.p.getStringSet(OWNED, Collections.emptySet());
-        Set<String> wanted = new LinkedHashSet<>();
-        if (active && cfg.layout()) {
-            wanted = LayoutItem.managedSlots(keepNative);
-        } else if (active)
-            for (String slot : Prefs.SLOTS) {
-                if (cfg.on(cfg.hideKey(slot))) wanted.add(slot);
-            }
         if (owned.isEmpty() && wanted.isEmpty()) return true;
         if (!allowed(c)) return false;
         try {

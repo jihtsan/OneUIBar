@@ -53,7 +53,7 @@ final class RadioMonitor {
 
     void configure(IndicatorPlan plan) {
         showType = plan.compact();
-        if (!plan.wifi()) stopWifi();
+        if (!plan.compact()) stopWifi();
         else if (wifiCallback == null) {
             NetworkRequest request = new NetworkRequest.Builder()
                     .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
@@ -66,7 +66,7 @@ final class RadioMonitor {
                 wifiCallback = null;
             }
         }
-        if (!plan.cell()) stopCell();
+        if (!plan.compact()) stopCell();
         else if (!observingSlots) {
             IntentFilter filter = new IntentFilter(TelephonyManager.ACTION_MULTI_SIM_CONFIG_CHANGED);
             filter.addAction(CarrierConfigManager.ACTION_CARRIER_CONFIG_CHANGED);

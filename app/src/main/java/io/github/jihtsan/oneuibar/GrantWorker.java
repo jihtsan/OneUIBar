@@ -24,9 +24,10 @@ public final class GrantWorker extends IGrant.Stub {
     }
 
     @Override
-    public boolean setNotificationIcons(boolean show) {
+    public boolean setNotificationStyle(int style) {
         if (!"samsung".equalsIgnoreCase(android.os.Build.MANUFACTURER)) return false;
-        String value = show ? "1" : "2";
+        if (style < 0 || style > 3) return false;
+        String value = Integer.toString(style);
         try {
             Process write = new ProcessBuilder("/system/bin/settings", "put", "system",
                     "simple_status_bar", value).start();
