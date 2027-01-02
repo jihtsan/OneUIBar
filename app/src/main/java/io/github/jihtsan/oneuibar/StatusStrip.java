@@ -50,23 +50,22 @@ final class StatusStrip {
                 : pen.measureText(label);
     }
 
-    void paint(Canvas c, Prefs config, float d, float cameraY, float radius) {
+    void paint(Canvas c, Prefs config, float d, SafeArea.Band band) {
         if (labels.isEmpty()) return;
         float size = pen.getTextSize(),
                 pad = 5 * d,
                 width = span + pad,
-                edge = config.number("inset", 14) * d;
+                edge = band.left() * d;
         int side = config.number("side", 1);
         float cy = config.number("top", 58) * d;
-        float room = c.getWidth() - edge * 2;
-        if (Math.abs(cy - cameraY) < radius + size && side != 2) room = room / 2 - radius - 8 * d;
+        float room = band.width() * d;
         if (room <= 0) return;
         float scale = Math.min(1, room / width);
         float left =
                 switch (side) {
                     case 0 -> edge;
-                    case 1 -> c.getWidth() - edge - width * scale;
-                    default -> (c.getWidth() - width * scale) / 2;
+                    case 1 -> edge + room - width * scale;
+                    default -> edge + (room - width * scale) / 2;
                 };
         c.save();
         c.translate(left, cy);

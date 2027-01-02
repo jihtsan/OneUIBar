@@ -8,9 +8,14 @@ import org.junit.Test;
 import java.util.*;
 
 public class LayoutTest {
+    private static List<Placement> place(List<LayoutItem> order, Set<LayoutItem> active,
+            float end, float limit, float size, float duo, float gap) {
+        return fit(order, active, new SafeArea.Band(limit, end), size, duo, 32, gap, true).items();
+    }
+
     @Test public void orderIsStableAndForwardCompatible() {
         assertEquals(List.of(values()), order(""));
-        assertEquals(List.of(SLEEP, DUO, SOUND, VPN, BLUETOOTH, HOTSPOT, DND, ALARM, PLANE),
+        assertEquals(List.of(SLEEP, NFC, DATA, POWER, SPEED, DUO, SOUND, VPN, BLUETOOTH, HOTSPOT, DND, ALARM, PLANE),
                 order("DUO,removed,SOUND,,DUO"));
         assertFalse(ALARM.defaultOn);
         assertFalse(SOUND.defaultOn);
@@ -26,19 +31,18 @@ public class LayoutTest {
         assertTrue(place(order(""), Set.of(), 200, 100, 20, 26, 5).isEmpty());
     }
 
-    @Test public void trimGapsBeforeResizingAndDoNotCrossCamera() {
+    @Test public void trimGapsBeforeDroppingAndDoNotCrossCamera() {
         var items = order("");
         var pair = EnumSet.of(DUO, SOUND);
         assertEquals(List.of(new Placement(SOUND, 110, 20), new Placement(DUO, 135, 26)),
                 place(items, pair, 148, 100, 20, 26, 5));
         var crowded = place(items, EnumSet.allOf(LayoutItem.class), 170, 100, 22, 44, 16);
-        float left = 100;
-        for (var icon : crowded) {
-            assertTrue(icon.size() > 0);
-            assertEquals(left, icon.center() - icon.size() / 2, .001f);
-            left = icon.center() + icon.size() / 2;
-        }
-        assertEquals(170, left, .001f);
+        assertTrue(crowded.isEmpty());
+        var shortRow = fit(items, Set.of(SOUND, DUO, VPN), new SafeArea.Band(100, 170),
+                22, 44, 32, 16, true);
+        assertEquals(Set.of(SOUND), shortRow.omitted());
+        assertEquals(2, shortRow.items().size());
+        assertEquals(44, shortRow.items().get(1).size(), .001f);
         assertTrue(place(items, pair, 90, 100, 20, 26, 5).isEmpty());
     }
 
@@ -69,21 +73,20 @@ public class LayoutTest {
     }
 
     @Test public void modeReservesOnlyMissingSpaceAndRestoresOriginalMargin() {
-        assertEquals(37, CompactState.modeEdge(18, 5, true));
-        assertEquals(32, CompactState.modeEdge(0, 0, true));
-        assertEquals(98, CompactState.modeEdge(98, 5, true));
-        assertEquals(18, CompactState.modeEdge(18, 5, false));
+        float occupied = SafeArea.nativeEdge(0, 0, 0, 18);
+        assertEquals(34, occupied, 0);
+        assertEquals(98, SafeArea.solve(384, 22, 13, 98, 1,
+                List.of(new SafeArea.Block(384 - occupied - 5, 0, 384, 40, "mode"))).margin(), 0);
         assertFalse(managedSlots(Set.of(SLEEP)).contains("mode"));
     }
 
     @Test public void modeAndDndCanCoexistWithAnyRightmostItem() {
         for (String order : List.of("VPN,DND,DUO", "DUO,DND,VPN")) {
-            int edge = CompactState.modeEdge(18, 5, true);
-            var center = CompactState.place(384, 112, 26, edge, 22, true, false, -1);
-            var placed = place(order(order), Set.of(VPN, DND, DUO), center.x() + 13, 215, 15, 26, 5);
+            float edge = SafeArea.nativeEdge(0, 0, 0, 18) + 5;
+            var placed = place(order(order), Set.of(VPN, DND, DUO), 384 - edge, 215, 15, 26, 5);
             assertEquals(3, placed.size());
             var last = placed.get(2);
-            assertEquals(384 - 37, last.center() + last.size() / 2, .001f);
+            assertEquals(384 - 39, last.center() + last.size() / 2, .001f);
             assertTrue(placed.get(0).center() - placed.get(0).size() / 2 >= 215);
         }
     }
@@ -91,7 +94,7 @@ public class LayoutTest {
     @Test public void sleepFollowsCustomOrderAndOnlyOccupiesSpaceWhenActive() {
         assertTrue(SLEEP.defaultOn);
         var upgraded = order("DND,VPN,DUO,BLUETOOTH,HOTSPOT,PLANE,ALARM,SOUND");
-        assertEquals(List.of(DND, VPN, SLEEP, DUO, BLUETOOTH, HOTSPOT, PLANE, ALARM, SOUND), upgraded);
+        assertEquals(List.of(DND, VPN, SLEEP, NFC, DATA, POWER, SPEED, DUO, BLUETOOTH, HOTSPOT, PLANE, ALARM, SOUND), upgraded);
         var moved = order("DUO,SLEEP,VPN,SLEEP");
         assertEquals(List.of(new Placement(DUO, 167, 26), new Placement(SLEEP, 192.5f, 15)),
                 place(moved, Set.of(DUO, SLEEP), 200, 100, 15, 26, 5));

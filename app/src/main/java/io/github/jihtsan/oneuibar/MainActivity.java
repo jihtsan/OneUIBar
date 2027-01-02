@@ -32,6 +32,16 @@ public final class MainActivity extends Activity {
     private Preview demo;
     private View samples;
     private TextView power, state, smartStatus, smartButton;
+    private TextView layoutInfo;
+    private final Runnable updateLayout = this::updateLayoutInfo;
+
+    private void updateLayoutInfo() {
+        if (layoutInfo == null) return;
+        var live = BarService.preview;
+        layoutInfo.setText(live == null ? "未绘制 · 下方为排序示例" : live.details());
+        if (samples != null) samples.invalidate();
+    }
+
     private boolean recovering;
     private final Runnable serviceChanged = () -> {
         if (recovering && !BarService.active) {
@@ -135,6 +145,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onStart() {
         super.onStart();
+        BarService.layoutObservers.add(updateLayout);
         BarService.serviceObservers.add(serviceChanged);
         BarService.inkObservers.add(refreshSmart);
         SignalHistory.LIVE.observers.add(historyChanged);
@@ -149,6 +160,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onStop() {
+        BarService.layoutObservers.remove(updateLayout);
         BarService.serviceObservers.remove(serviceChanged);
         BarService.inkObservers.remove(refreshSmart);
         SignalHistory.LIVE.observers.remove(historyChanged);
@@ -214,6 +226,7 @@ public final class MainActivity extends Activity {
     private void render() {
         updateTitle();
         demo = null;
+        layoutInfo = null;
         samples = null;
         smartStatus = smartButton = null;
         signalChart = null;
@@ -403,10 +416,33 @@ public final class MainActivity extends Activity {
             mode.addView(button("授权管理系统图标", MINT, GREEN,
                     () -> navigate(MenuPage.SYSTEM_ICONS)));
         }
+        layoutInfo = label("", 13, GREEN, false);
+        mode.addView(layoutInfo);
         samples = new LayoutPreview();
+        updateLayoutInfo();
         mode.addView(samples, new LinearLayout.LayoutParams(-1, dp(58)));
-        hint(mode, cfg.layout() ? "上图为示例。实际只显示生效中的状态。关闭管理后恢复原来的三合一设置。"
-                : "开启后切换到三合一样式，替换右侧对应的原生图标。顶部「启用」后生效。");
+        hint(mode, "浅棕色为保留区。运行时按实际位置预览，图标读数为示例。管理关闭后恢复独立样式。");
+        toggleRow(mode, "自动避让原生图标", "avoid");
+        toggleRow(mode, "拥挤时精简次要图标", "simplify");
+        hint(mode, "始终保护前摄和隐私提示。自动避让使用三星系统状态，已授权 Shizuku 时可读取状态栏容器尺寸。未识别的悬浮窗可用额外留白校准。");
+        if (!DynamicInk.allowed() && "samsung".equalsIgnoreCase(Build.MANUFACTURER))
+            mode.addView(button("授权 Shizuku 测量布局", MINT, GREEN, this::requestSmart));
+        slider(mode, "额外留白", "extra_space", 0, 0, 120, 1);
+        mode.addView(button("恢复避让默认值", SOFT, GREEN, () -> {
+            cfg.p.edit().remove("avoid").remove("simplify").remove("extra_space")
+                    .remove("reserve_speed").remove("speed_reserve").apply();
+            render();
+        }));
+
+        LinearLayout speed = card("实时网速");
+        toggleRow(speed, "始终给原生网速留位", "reserve_speed");
+        slider(speed, "网速预留宽度", "speed_reserve", 32, 16, 72, 1);
+        hint(speed, "优先保留系统网速，不更改三星开关。第三方网速无法自动识别时，请开启留位。");
+        if (cfg.layout()) {
+            choose(speed, "traffic", new String[]{"下载", "收发合计"}, 0);
+            slider(speed, "自绘网速字号", "speed_font", 9, 7, 12, 1);
+            hint(speed, "确认系统及其他应用的网速已关闭后，在右侧排序中打开实时网速。仅显示时每秒统计一次，VPN 或共享流量可能与系统读数不同。");
+        }
 
         LinearLayout left = card("左侧 · 三星原生时间");
         LinearLayout actions = row();
@@ -431,7 +467,7 @@ public final class MainActivity extends Activity {
             return;
         }
         LinearLayout right = card("右侧 · 从左到右");
-        hint(right, "长按手柄拖动，或点箭头调整顺序。关闭一项也会隐藏对应的原生图标。");
+        hint(right, "长按拖动或点箭头。拥挤时先收起靠左的次要项。NFC、节省流量和省电关闭时保留原生。其他已接管的系统图标关闭时隐藏。");
         var items = cfg.layoutOrder();
         for (int i = 0; i < items.size(); i++) layoutRow(right, items.get(i), i, items.size());
         if (!RowSignals.nearby(this)) {
@@ -447,7 +483,7 @@ public final class MainActivity extends Activity {
         slider(spacing, "图标间距", "row_gap", 5, 0, 16, 1);
         slider(spacing, "距右侧", "row_edge", 18, 0, 100, 1);
         slider(spacing, "中心距顶部", "compact_top", 22, 11, 86, 1);
-        hint(spacing, "请给隐私指示点及其他系统标记留出空间。配色、数字和固定像素位置在「样式」中调整。");
+        hint(spacing, "距右侧为最小留白。配色、数字和固定像素位置在「样式」中调整。");
     }
 
     @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
@@ -516,24 +552,41 @@ public final class MainActivity extends Activity {
         private final CompactState sample = new CompactState(76, BatteryManager.BATTERY_STATUS_DISCHARGING,
                 false, 3, SignalRows.single(5), "5G");
 
+        private final SpeedMeter.Reading example = SpeedMeter.format(118);
+
+        private LayoutItem.Row sampleRow(float width) {
+            var active = EnumSet.noneOf(LayoutItem.class);
+            for (var item : LayoutItem.values()) if (cfg.shows(item)) active.add(item);
+            return LayoutItem.fit(cfg.layoutOrder(), active, new SafeArea.Band(width / 2 + 23,
+                            width - cfg.number("row_edge", 18)), cfg.number("row_size", 15),
+                    cfg.number("compact_size", 32), painter.speedWidth(cfg.number("speed_font", 9)),
+                    cfg.number("row_gap", 5), cfg.on("simplify"));
+        }
+
         LayoutPreview() {
             super(MainActivity.this);
             setBackground(pill(SOFT, 16));
             ink.setTypeface(Typeface.DEFAULT_BOLD);
             ink.setColor(INK);
-            setContentDescription("布局示例");
+            setContentDescription("布局预览和保留区域");
         }
 
         @Override protected void onDraw(Canvas c) {
-            float unit = getWidth() / 380f;
+            var live = BarService.preview;
+            float width = live == null ? 384 : live.area().width();
+            float unit = getWidth() / width;
             float cy = getHeight() / 2f;
+            if (live != null) {
+                ink.setColor(0xfff3e1ca);
+                for (var b : live.area().blocks())
+                    c.drawRect(b.left() * unit, cy - 18 * unit, b.right() * unit, cy + 18 * unit, ink);
+            }
+            ink.setColor(INK);
             ink.setTextSize(16 * unit);
             c.drawText("09:41", unit * 18, cy + 6 * unit, ink);
             c.drawCircle(getWidth() / 2f, cy, 7 * unit, ink);
-            var active = EnumSet.noneOf(LayoutItem.class);
-            for (var item : LayoutItem.values()) if (cfg.shows(item)) active.add(item);
-            painter.draw(c, cfg, active, sample, INK, getWidth() - unit * cfg.number("row_edge", 18),
-                    getWidth() / 2f + unit * 23, cy, unit, true);
+            var row = live == null ? sampleRow(width) : live.row();
+            painter.draw(c, cfg, row.items(), sample, INK, cy, unit, true, example);
         }
     }
 

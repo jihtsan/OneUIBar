@@ -26,7 +26,7 @@ final class Prefs {
     }
 
     boolean on(String name) {
-        return p.getBoolean(name, name.equals("fullscreen") || name.startsWith("item_"));
+        return p.getBoolean(name, name.equals("avoid") || name.equals("simplify") || name.equals("fullscreen") || name.startsWith("item_"));
     }
 
     String[] order() {

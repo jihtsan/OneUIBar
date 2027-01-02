@@ -35,22 +35,4 @@ record CompactState(int battery, int status, boolean saving, int wifi, SignalRow
             default -> "";
         };
     }
-
-    // On S26 Ultra the native mode icon extends ~31 dp from the right edge.
-    // Keep any larger user margin instead of adding a second offset to it.
-    static int modeEdge(int edge, int gap, boolean visible) {
-        return visible ? Math.max(edge, 32 + gap) : edge;
-    }
-
-    // Keep the whole glyph in its own half, including after a change in display size.
-    static Geometry.Center place(float width, float height, float size, float edge, float top,
-            boolean right, boolean dnd, long minute) {
-        float r = size / 2;
-        float dx = minute < 0 ? 0 : (minute / 2 % 3 - 1) * .5f;
-        float dy = minute < 0 ? 0 : (minute / 6 % 3 - 1) * .5f;
-        float inset = edge + (right && dnd ? 19 : 0) + r + dx;
-        inset = Math.max(r, Math.min(inset, width / 2 - r - 8));
-        return new Geometry.Center(right ? width - inset : inset,
-                Math.max(r, Math.min(top + dy, height - r)));
-    }
 }

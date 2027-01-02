@@ -38,23 +38,4 @@ public class CompactTest {
         assertEquals("4G", CompactState.generation(NETWORK_TYPE_LTE, 0));
         assertEquals("", CompactState.generation(NETWORK_TYPE_UNKNOWN, 0));
     }
-
-    @Test
-    public void onlyRightSideMovesForDnd() {
-        var right = CompactState.place(384, 112, 32, 60, 22, true, false, -1);
-        assertEquals(new Geometry.Center(308, 22), right);
-        assertEquals(289, CompactState.place(384, 112, 32, 60, 22, true, true, -1).x(), 0f);
-        assertEquals(76, CompactState.place(384, 112, 32, 60, 22, false, true, -1).x(), 0f);
-    }
-
-    @Test
-    public void driftIsBoundedAndCannotCrossCenterOrClip() {
-        for (int minute = 0; minute < 20; minute++) {
-            var shifted = CompactState.place(384, 112, 32, 60, 22, true, false, minute);
-            assertEquals(308, shifted.x(), .5f);
-            assertEquals(22, shifted.y(), .5f);
-            var tight = CompactState.place(320, 112, 44, 140, 11, true, true, minute);
-            assertTrue(tight.y() >= 22 && tight.x() >= 190);
-        }
-    }
 }

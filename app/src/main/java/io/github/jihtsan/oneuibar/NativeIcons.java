@@ -55,7 +55,8 @@ final class NativeIcons {
                 Set<String> pending = new HashSet<>(owned);
                 pending.addAll(plan.owned());
                 if (!cfg.p.edit().putStringSet(OWNED, pending).commit()) return false;
-                if (!Settings.Secure.putString(c.getContentResolver(), FIELD, plan.value()))
+                if (!Settings.Secure.putString(c.getContentResolver(), FIELD, plan.value())
+                        || !plan.value().equals(read(c)))
                     return false;
             }
             if (!owned.equals(plan.owned()) || !before.equals(plan.value()))

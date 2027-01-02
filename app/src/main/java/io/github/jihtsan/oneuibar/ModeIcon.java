@@ -16,6 +16,8 @@ final class ModeIcon extends ContentObserver {
     private final Context context;
     private final Runnable update;
     private boolean watching, visible, sleep;
+    static final String SPEED = "quickstar_indicator_show_netspeed";
+    boolean speed;
 
     ModeIcon(Context context, Runnable update) {
         super(new Handler(Looper.getMainLooper()));
@@ -33,11 +35,12 @@ final class ModeIcon extends ContentObserver {
         if (!needed) {
             if (watching) resolver.unregisterContentObserver(this);
             watching = false;
-            visible = sleep = false;
+            visible = sleep = speed = false;
             return;
         }
         if (!watching) {
             try {
+                resolver.registerContentObserver(Settings.Secure.getUriFor(SPEED), false, this);
                 resolver.registerContentObserver(Settings.Global.getUriFor(ENABLED), false, this);
                 resolver.registerContentObserver(Settings.Global.getUriFor(ID), false, this);
                 resolver.registerContentObserver(Settings.Secure.getUriFor("icon_blacklist"), false, this);
@@ -45,6 +48,11 @@ final class ModeIcon extends ContentObserver {
             } catch (SecurityException denied) {
                 resolver.unregisterContentObserver(this);
             }
+        }
+        try {
+            speed = Settings.Secure.getInt(resolver, SPEED, 0) == 1;
+        } catch (SecurityException unavailable) {
+            speed = false;
         }
         try {
             visible = Settings.Global.getInt(resolver, ENABLED, 0) == 1;

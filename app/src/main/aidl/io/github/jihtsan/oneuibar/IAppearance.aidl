@@ -5,5 +5,6 @@ import io.github.jihtsan.oneuibar.IAppearanceEvents;
 interface IAppearance {
     int inkAt(int x, int y) = 1;
     boolean listen(IAppearanceEvents events) = 2;
+    int[] barBounds() = 3;
     void destroy() = 16777114;
 }
