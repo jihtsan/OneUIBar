@@ -17,8 +17,7 @@ final class RowSignals {
     private final Context context;
     private final Runnable changed;
     private final ConnectivityManager networks;
-    private final Set<Network> tunnels = new HashSet<>();
-    private ConnectivityManager.NetworkCallback vpn, network;
+    private ConnectivityManager.NetworkCallback network;
 
     void watchNetwork(boolean enabled) {
         if (enabled == (network != null)) return;
@@ -74,17 +73,16 @@ final class RowSignals {
                 == PackageManager.PERMISSION_GRANTED;
     }
 
-    void configure(Prefs p) {
-        if (p == null) {
+    void configure(boolean managed) {
+        if (!managed) {
             stop();
             return;
         }
+        readOptional();
         updateAirplane();
-        if (p.shows(LayoutItem.VPN)) startVpn();
-        else stopVpn();
-        if (p.shows(LayoutItem.BLUETOOTH) && nearby(context)) startBluetooth();
+        if (nearby(context)) startBluetooth();
         else stopBluetooth();
-        if (Build.VERSION.SDK_INT >= 36 && p.shows(LayoutItem.HOTSPOT)) {
+        if (Build.VERSION.SDK_INT >= 36) {
             if (hotspot == null) {
                 hotspot = new Hotspot();
                 try {
@@ -97,21 +95,7 @@ final class RowSignals {
         } else stopHotspot();
     }
 
-    // Keep a system indicator when its replacement was requested but registration failed.
-    Set<LayoutItem> keepNative(Prefs prefs, boolean sleep) {
-        var keep = EnumSet.noneOf(LayoutItem.class);
-        if (!sleep) keep.add(LayoutItem.SLEEP);
-        if (!prefs.shows(LayoutItem.NFC) || nfc == null) keep.add(LayoutItem.NFC);
-        if (!prefs.shows(LayoutItem.DATA) || saver == null) keep.add(LayoutItem.DATA);
-        if (!prefs.shows(LayoutItem.POWER)) keep.add(LayoutItem.POWER);
-        if (vpn == null && prefs.shows(LayoutItem.VPN)) keep.add(LayoutItem.VPN);
-        if (bluetooth == null && prefs.shows(LayoutItem.BLUETOOTH)) keep.add(LayoutItem.BLUETOOTH);
-        if (hotspot == null && prefs.shows(LayoutItem.HOTSPOT)) keep.add(LayoutItem.HOTSPOT);
-        return keep;
-    }
-
     void stop() {
-        stopVpn();
         stopBluetooth();
         stopHotspot();
     }
@@ -121,58 +105,27 @@ final class RowSignals {
                 Settings.Global.AIRPLANE_MODE_ON, 0) != 0;
     }
 
-    EnumSet<LayoutItem> visible(Prefs p, StripEvents events, boolean dnd, boolean sleep, boolean power) {
-        EnumSet<LayoutItem> active = EnumSet.noneOf(LayoutItem.class);
-        for (var item : LayoutItem.values()) {
-            if (!p.shows(item)) continue;
-            boolean enabled = switch (item) {
-                case DUO -> true;
-                case VPN -> !tunnels.isEmpty();
-                case BLUETOOTH -> connected;
-                case HOTSPOT -> sharing;
-                case PLANE -> airplane;
-                case ALARM -> events.alarm;
-                case SOUND -> events.mode != android.media.AudioManager.RINGER_MODE_NORMAL;
-                case DND -> dnd;
-                case SLEEP -> sleep;
-                case SPEED -> true;
-                case NFC -> Boolean.TRUE.equals(nfc);
-                case DATA -> Boolean.TRUE.equals(saver);
-                case POWER -> power;
-            };
-            if (enabled) active.add(item);
-        }
+    boolean vibrate;
+
+    EnumSet<LayoutItem> visible(boolean sleep, boolean power) {
+        var active = EnumSet.noneOf(LayoutItem.class);
+        if (connected) active.add(LayoutItem.BLUETOOTH);
+        if (sharing) active.add(LayoutItem.HOTSPOT);
+        if (airplane) active.add(LayoutItem.PLANE);
+        if (sleep) active.add(LayoutItem.SLEEP);
+        if (Boolean.TRUE.equals(nfc)) active.add(LayoutItem.NFC);
+        if (Boolean.TRUE.equals(saver)) active.add(LayoutItem.DATA);
+        if (power) active.add(LayoutItem.POWER);
+        int mode = context.getSystemService(android.media.AudioManager.class).getRingerMode();
+        vibrate = mode == android.media.AudioManager.RINGER_MODE_VIBRATE;
+        if (mode != android.media.AudioManager.RINGER_MODE_NORMAL) active.add(LayoutItem.SOUND);
+        if (context.getSystemService(android.app.AlarmManager.class).getNextAlarmClock() != null)
+            active.add(LayoutItem.ALARM);
+        int filter = context.getSystemService(android.app.NotificationManager.class).getCurrentInterruptionFilter();
+        if (filter != android.app.NotificationManager.INTERRUPTION_FILTER_ALL
+                && filter != android.app.NotificationManager.INTERRUPTION_FILTER_UNKNOWN)
+            active.add(LayoutItem.DND);
         return active;
-    }
-
-    private void startVpn() {
-        if (vpn != null) return;
-        vpn = new ConnectivityManager.NetworkCallback() {
-            @Override public void onAvailable(Network network) {
-                if (this == vpn && tunnels.add(network) && tunnels.size() == 1) changed.run();
-            }
-            @Override public void onLost(Network network) {
-                if (this == vpn && tunnels.remove(network) && tunnels.isEmpty()) changed.run();
-            }
-        };
-        try {
-            networks.registerNetworkCallback(new NetworkRequest.Builder().clearCapabilities()
-                    .addTransportType(NetworkCapabilities.TRANSPORT_VPN).build(), vpn,
-                    new Handler(context.getMainLooper()));
-        } catch (RuntimeException unavailable) {
-            vpn = null;
-        }
-    }
-
-    private void stopVpn() {
-        if (vpn == null) return;
-        try {
-            networks.unregisterNetworkCallback(vpn);
-        } catch (RuntimeException ignored) {
-            // Network service already released the registration.
-        }
-        vpn = null;
-        tunnels.clear();
     }
 
     @SuppressLint("MissingPermission")

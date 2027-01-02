@@ -1,32 +1,31 @@
 package io.github.jihtsan.oneuibar;
 
-/** Only subscribe to sources used by the currently visible layout. */
-record IndicatorPlan(boolean compact, boolean strip, boolean wifi, boolean cell,
-        boolean clock, boolean alarm, boolean sound, boolean shift, boolean thermal) {
-    static final IndicatorPlan NONE = new IndicatorPlan(false, false, false, false,
-            false, false, false, false, false);
+import java.util.*;
 
-    static IndicatorPlan visible(boolean compact, boolean strip, boolean fixed,
-            java.util.function.Predicate<String> option) {
-        if (compact) return new IndicatorPlan(true, false, true, true,
-                false, false, false, !fixed, false);
-        if (!strip) return NONE;
-        return new IndicatorPlan(false, true, option.test("item_wifi"), option.test("item_cell"),
-                option.test("item_clock"), option.test("item_alarm"), option.test("item_mode"),
-                false, option.test("item_thermal"));
+/** The four user choices stay independent. Notifications belong to Samsung's system setting. */
+record IndicatorPlan(boolean time, boolean notifications, boolean status, boolean compact, BarClock format) {
+    static final IndicatorPlan NONE = new IndicatorPlan(false, false, true, false, BarClock.HOURS);
+    private static final List<String> ORDINARY = List.of("bluetooth", "bluetooth_connected", "hotspot",
+            "bt_tethering", "zen", "mode", "alarm_clock", "volume", "mute", "airplane", "rotate",
+            "headset", "nfc", "data_saver", "power_saver", "performance_profile", "enhanced_processing",
+            "ethernet", "remote_spen", "ims_volte", "ims_volte2", "com.samsung.rcs", "sync_active", "ime");
+
+    boolean customClock() {
+        return time && format != BarClock.HOURS;
     }
 
-    static IndicatorPlan layout(boolean fixed, boolean duo, boolean alarm, boolean sound) {
-        return new IndicatorPlan(true, false, duo, duo, false, alarm, sound, !fixed, false);
+    IndicatorPlan nativeClock() {
+        return new IndicatorPlan(time, notifications, status, compact, BarClock.HOURS);
     }
 
-    boolean minute() {
-        return clock || shift;
-    }
-
-    boolean batteryChanged(int before, int after, int temp, int nextTemp,
-            int status, int nextStatus) {
-        return before != after || status != nextStatus || (thermal && temp != nextTemp);
+    Set<String> hiddenSlots(Set<LayoutItem> replacements) {
+        Set<String> result = new LinkedHashSet<>();
+        if (!time || customClock()) result.add("clock");
+        if (!status || (compact && replacements.contains(LayoutItem.DUO)))
+            result.addAll(LayoutItem.DUO.slots);
+        if (compact && status) for (var item : replacements) result.addAll(item.slots);
+        if (!status) result.addAll(ORDINARY);
+        return result;
     }
 
     static int motion(int selected, boolean charging, int level, boolean saving, boolean animations) {

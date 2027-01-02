@@ -3,26 +3,12 @@ package io.github.jihtsan.oneuibar;
 import android.graphics.*;
 import java.util.List;
 
-/** Shared by the live overlay and the layout editor. All symbols are drawn in a 24-unit square. */
+/** All symbols are drawn in a 24-unit square. */
 final class RowPainter {
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint rate = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
     private final CompactGlyph glyph = new CompactGlyph();
-
-    private final Paint rate = new Paint(Paint.ANTI_ALIAS_FLAG);
-
-    RowPainter() {
-        rate.setTypeface(Typeface.DEFAULT_BOLD);
-        rate.setTextAlign(Paint.Align.CENTER);
-    }
-
-    float speedWidth(float font) {
-        rate.setTextSize(font);
-        float widest = 0;
-        for (int i = 0; i <= 9; i++) widest = Math.max(widest, rate.measureText(Integer.toString(i)));
-        return (float) Math.ceil(Math.max(4 * widest + rate.measureText("+"),
-                rate.measureText("MB/s")) + 2);
-    }
 
     void draw(Canvas canvas, Prefs cfg, List<LayoutItem.Placement> slots, CompactState data,
             int ink, float cy, float unit, boolean vibrate, SpeedMeter.Reading speed) {
@@ -32,7 +18,9 @@ final class RowPainter {
                 glyph.draw(canvas, x, cy, size, data, cfg.on("digits"), ink);
             } else if (slot.item() == LayoutItem.SPEED) {
                 rate.setColor(ink);
-                float font = cfg.number("speed_font", 9) * unit;
+                rate.setTextAlign(Paint.Align.CENTER);
+                rate.setTypeface(Typeface.DEFAULT_BOLD);
+                float font = 9 * unit;
                 rate.setTextSize(font);
                 float baseline = cy - (rate.ascent() + rate.descent()) / 2;
                 canvas.drawText(speed.value(), x, baseline - font * .54f, rate);
@@ -41,7 +29,7 @@ final class RowPainter {
         }
     }
 
-    void icon(Canvas c, LayoutItem item, float x, float y, float size, int ink, boolean vibrate) {
+    private void icon(Canvas c, LayoutItem item, float x, float y, float size, int ink, boolean vibrate) {
         c.save();
         c.translate(x - size / 2, y - size / 2);
         c.scale(size / 24, size / 24);
@@ -52,7 +40,6 @@ final class RowPainter {
         p.setStrokeWidth(2.25f);
         path.rewind();
         switch (item) {
-            case SPEED -> throw new IllegalArgumentException("Text requires a speed reading");
             case NFC -> {
                 c.drawRoundRect(2, 2, 22, 22, 5, 5, p);
                 path.moveTo(7, 17); path.lineTo(7, 7); path.lineTo(17, 17); path.lineTo(17, 7);
@@ -67,13 +54,6 @@ final class RowPainter {
                 c.drawArc(2, 2, 22, 22, -60, 300, false, p);
                 c.drawLine(12, 7, 12, 17, p);
                 c.drawLine(7, 12, 17, 12, p);
-            }
-            case VPN -> {
-                c.drawCircle(6.5f, 12, 4.9f, p);
-                c.drawCircle(6.5f, 12, .75f, p);
-                c.drawLine(11.5f, 12, 22, 12, p);
-                c.drawLine(21, 12, 21, 16, p);
-                c.drawLine(16.5f, 12, 16.5f, 15, p);
             }
             case BLUETOOTH -> {
                 path.moveTo(5, 6); path.lineTo(17, 17); path.lineTo(11, 22);
@@ -125,12 +105,7 @@ final class RowPainter {
                 path.lineTo(11, 19); path.lineTo(10, 13); path.lineTo(2, 16);
                 path.lineTo(2, 14); path.lineTo(10, 9); path.close();
             }
-            case DUO -> {
-                c.drawArc(2, 2, 22, 22, 140, 260, false, p);
-                c.drawArc(6, 8, 18, 20, 225, 90, false, p);
-                c.drawPoint(12, 14, p);
-                c.drawPoint(10, 21, p); c.drawPoint(14, 21, p);
-            }
+            case DUO, SPEED -> throw new IllegalArgumentException("Not a status symbol");
         }
         c.drawPath(path, p);
         c.restore();

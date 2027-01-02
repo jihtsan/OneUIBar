@@ -1,6 +1,5 @@
 package io.github.jihtsan.oneuibar;
 
-import android.app.Activity;
 import android.content.*;
 import android.content.pm.PackageManager;
 import android.os.Handler;
@@ -11,7 +10,9 @@ import android.widget.Toast;
 import rikka.shizuku.Shizuku;
 
 final class GrantFlow implements ServiceConnection {
-    private final Activity owner;
+    private final Context owner;
+    private int temporary = -1;
+    private java.util.function.Consumer<Boolean> completion;
     private final Runnable refresh;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Shizuku.UserServiceArgs args;
@@ -25,15 +26,23 @@ final class GrantFlow implements ServiceConnection {
                 else report("未授予 Shizuku，圆环仍可使用");
             };
 
-    GrantFlow(Activity owner, Runnable refresh) {
+    GrantFlow(Context owner, Runnable refresh) {
         this.owner = owner;
         this.refresh = refresh;
         args =
                 new Shizuku.UserServiceArgs(new ComponentName(owner, GrantWorker.class))
                         .daemon(false)
                         .processNameSuffix("setup")
-                        .version(2);
+                        .version(3);
         Shizuku.addRequestPermissionResultListener(listener);
+    }
+
+    static void temporary(Context context, int style, java.util.function.Consumer<Boolean> completion) {
+        var flow = new GrantFlow(context.getApplicationContext(), () -> {});
+        flow.args.tag("oneuibar-temporary").processNameSuffix("temporary");
+        flow.temporary = style;
+        flow.completion = completion;
+        flow.bind();
     }
 
     void start() {
@@ -83,7 +92,8 @@ final class GrantFlow implements ServiceConnection {
                             boolean ok = false;
                             try {
                                 IGrant api = IGrant.Stub.asInterface(binder);
-                                ok = show == null ? api.grantBar() : api.setNotificationIcons(show);
+                                ok = temporary >= 0 ? api.setNotificationStyle(temporary)
+                                        : show == null ? api.grantBar() : api.setNotificationStyle(show ? 1 : 2);
                             } catch (Exception ignored) {
                             }
                             final boolean granted = ok;
@@ -113,6 +123,11 @@ final class GrantFlow implements ServiceConnection {
 
     private void finish(boolean ok) {
         release();
+        if (completion != null) {
+            Shizuku.removeRequestPermissionResultListener(listener);
+            completion.accept(ok);
+            return;
+        }
         if (notificationIcons != null) {
             report(ok ? (notificationIcons ? "已显示通知图标" : "已隐藏通知图标") : "未能修改，请在三星通知设置中调整");
         } else report(ok && NativeIcons.allowed(owner) ? "已启用原生图标管理" : "未取得系统设置写入权限，可改用 ADB");

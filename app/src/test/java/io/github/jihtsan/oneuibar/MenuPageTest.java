@@ -8,7 +8,7 @@ import org.junit.Test;
 
 public class MenuPageTest {
     @Test public void onlyThreeTopLevelTabsInOrder() {
-        assertEquals(List.of(STYLE, LAYOUT, SETTINGS), TABS);
+        assertEquals(List.of(LAYOUT, STYLE, SETTINGS), TABS);
         for (MenuPage page : TABS) assertSame(page, page.tab());
     }
 
@@ -19,8 +19,8 @@ public class MenuPageTest {
         }
     }
 
-    @Test public void launchAndUnrecognizedSavedPageOpenStyle() {
-        assertSame(STYLE, MenuPage.restore(null));
-        assertSame(STYLE, MenuPage.restore("REMOVED"));
+    @Test public void launchAndUnrecognizedSavedPageOpenLayout() {
+        assertSame(LAYOUT, MenuPage.restore(null));
+        assertSame(LAYOUT, MenuPage.restore("REMOVED"));
     }
 }

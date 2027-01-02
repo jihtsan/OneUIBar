@@ -27,9 +27,9 @@ final class DynamicInk {
         if (code == REQUEST) connect();
     };
     private Link link;
-    private boolean active, measure, smart, dirty;
+    private boolean active, measure, smart, dirty, notices;
     private int measurements, generation;
-    private final java.util.function.Consumer<SamsungBounds> measured;
+    private final java.util.function.BiConsumer<SamsungBounds, android.graphics.Bitmap[]> measured;
     private final Runnable refreshBounds = () -> {
         if (link != null && measure) {
             dirty = true;
@@ -51,11 +51,11 @@ final class DynamicInk {
                 + " events=" + events + " reads=" + reads + " failures=" + failures + " measurements=" + measurements;
     }
 
-    DynamicInk(BarService owner, IntConsumer update, java.util.function.Consumer<SamsungBounds> measured) {
+    DynamicInk(BarService owner, IntConsumer update, java.util.function.BiConsumer<SamsungBounds, android.graphics.Bitmap[]> measured) {
         this.measured = measured;
         this.update = update;
         args = new Shizuku.UserServiceArgs(new ComponentName(owner, AppearanceWorker.class))
-                .daemon(false).processNameSuffix("appearance").version(3);
+                .daemon(false).processNameSuffix("appearance").version(5);
     }
 
     static boolean allowed() {
@@ -67,12 +67,13 @@ final class DynamicInk {
         }
     }
 
-    void show(int x, int y, boolean smart, boolean measure) {
+    void show(int x, int y, boolean smart, boolean measure, boolean notices) {
         if (!smart && !measure) {
             hide();
             return;
         }
-        boolean changed = this.measure != measure || this.smart != smart;
+        boolean changed = this.measure != measure || this.smart != smart || this.notices != notices;
+        this.notices = notices;
         this.measure = measure;
         this.smart = smart;
         if (changed) {
@@ -123,7 +124,7 @@ final class DynamicInk {
         Link old = link;
         link = null;
         update.accept(StatusAppearance.UNKNOWN);
-        measured.accept(SamsungBounds.NONE);
+        measured.accept(SamsungBounds.NONE, null);
         if (old == null) return;
         try {
             Shizuku.unbindUserService(args, old, true);
@@ -196,7 +197,7 @@ final class DynamicInk {
         private void sample() {
             if (link != this) return;
             gate.begin();
-            boolean readInk = smart, readBounds = measure && dirty;
+            boolean readInk = smart, readBounds = measure && dirty, withIcons = notices;
             dirty = false;
             if (readInk) reads++;
             if (readBounds) measurements++;
@@ -204,14 +205,19 @@ final class DynamicInk {
             reader.execute(() -> {
                 try {
                     int result = readInk ? service.inkAt(px, py) : StatusAppearance.UNKNOWN;
-                    int[] values = readBounds ? service.barBounds() : null;
-                    SamsungBounds bounds = values == null || values.length != 4 ? SamsungBounds.NONE
-                            : new SamsungBounds(values[0], values[1], values[2], values[3]);
+                    var data = readBounds ? service.barBounds(withIcons) : null;
+                    int[] values = data == null ? null : data.getIntArray("bounds");
+                    int count = data == null ? -1 : data.getInt("count", -1);
+                    var icons = count < 0 ? null : new android.graphics.Bitmap[count];
+                    for (int i = 0; i < count; i++)
+                        icons[i] = data.getParcelable("icon" + i, android.graphics.Bitmap.class);
+                    SamsungBounds bounds = values == null || values.length != 5 ? SamsungBounds.NONE
+                            : new SamsungBounds(values[0], values[1], values[2], values[3], values[4] == 1);
                     main.post(() -> {
                         if (link != this) return;
                         if (px == x && py == y && smart == readInk) update.accept(result);
-                        if (revision == generation && measure && readBounds) measured.accept(bounds);
-                        else if (!measure) measured.accept(SamsungBounds.NONE);
+                        if (revision == generation && measure && readBounds) measured.accept(bounds, icons);
+                        else if (!measure) measured.accept(SamsungBounds.NONE, null);
                         if (gate.finish()) request();
                     });
                 } catch (RemoteException | RuntimeException unavailable) {

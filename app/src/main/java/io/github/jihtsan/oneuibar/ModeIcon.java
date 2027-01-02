@@ -43,7 +43,6 @@ final class ModeIcon extends ContentObserver {
                 resolver.registerContentObserver(Settings.Secure.getUriFor(SPEED), false, this);
                 resolver.registerContentObserver(Settings.Global.getUriFor(ENABLED), false, this);
                 resolver.registerContentObserver(Settings.Global.getUriFor(ID), false, this);
-                resolver.registerContentObserver(Settings.Secure.getUriFor("icon_blacklist"), false, this);
                 watching = true;
             } catch (SecurityException denied) {
                 resolver.unregisterContentObserver(this);
