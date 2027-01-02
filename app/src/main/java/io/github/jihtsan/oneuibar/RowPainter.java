@@ -1,7 +1,7 @@
 package io.github.jihtsan.oneuibar;
 
 import android.graphics.*;
-import java.util.EnumSet;
+import java.util.List;
 
 /** Shared by the live overlay and the layout editor. All symbols are drawn in a 24-unit square. */
 final class RowPainter {
@@ -9,17 +9,35 @@ final class RowPainter {
     private final Path path = new Path();
     private final CompactGlyph glyph = new CompactGlyph();
 
-    void draw(Canvas canvas, Prefs cfg, EnumSet<LayoutItem> active, CompactState data,
-            int ink, float end, float limit, float cy, float unit, boolean vibrate) {
-        var slots = LayoutItem.place(cfg.layoutOrder(), active, end, limit,
-                unit * cfg.number("row_size", 15), unit * cfg.number("compact_size", 32),
-                unit * cfg.number("row_gap", 5));
+    private final Paint rate = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+    RowPainter() {
+        rate.setTypeface(Typeface.DEFAULT_BOLD);
+        rate.setTextAlign(Paint.Align.CENTER);
+    }
+
+    float speedWidth(float font) {
+        rate.setTextSize(font);
+        float widest = 0;
+        for (int i = 0; i <= 9; i++) widest = Math.max(widest, rate.measureText(Integer.toString(i)));
+        return (float) Math.ceil(Math.max(4 * widest + rate.measureText("+"),
+                rate.measureText("MB/s")) + 2);
+    }
+
+    void draw(Canvas canvas, Prefs cfg, List<LayoutItem.Placement> slots, CompactState data,
+            int ink, float cy, float unit, boolean vibrate, SpeedMeter.Reading speed) {
         for (var slot : slots) {
+            float x = slot.center() * unit, size = slot.size() * unit;
             if (slot.item() == LayoutItem.DUO) {
-                glyph.draw(canvas, slot.center(), cy, slot.size(), data, cfg.on("digits"), ink);
-            } else {
-                icon(canvas, slot.item(), slot.center(), cy, slot.size(), ink, vibrate);
-            }
+                glyph.draw(canvas, x, cy, size, data, cfg.on("digits"), ink);
+            } else if (slot.item() == LayoutItem.SPEED) {
+                rate.setColor(ink);
+                float font = cfg.number("speed_font", 9) * unit;
+                rate.setTextSize(font);
+                float baseline = cy - (rate.ascent() + rate.descent()) / 2;
+                canvas.drawText(speed.value(), x, baseline - font * .54f, rate);
+                canvas.drawText(speed.unit(), x, baseline + font * .54f, rate);
+            } else icon(canvas, slot.item(), x, cy, size, ink, vibrate);
         }
     }
 
@@ -34,6 +52,22 @@ final class RowPainter {
         p.setStrokeWidth(2.25f);
         path.rewind();
         switch (item) {
+            case SPEED -> throw new IllegalArgumentException("Text requires a speed reading");
+            case NFC -> {
+                c.drawRoundRect(2, 2, 22, 22, 5, 5, p);
+                path.moveTo(7, 17); path.lineTo(7, 7); path.lineTo(17, 17); path.lineTo(17, 7);
+                c.drawPath(path, p);
+            }
+            case POWER -> {
+                c.drawRoundRect(2, 6, 19, 18, 3, 3, p);
+                c.drawLine(22, 10, 22, 14, p);
+                c.drawLine(6, 10, 6, 14, p);
+            }
+            case DATA -> {
+                c.drawArc(2, 2, 22, 22, -60, 300, false, p);
+                c.drawLine(12, 7, 12, 17, p);
+                c.drawLine(7, 12, 17, 12, p);
+            }
             case VPN -> {
                 c.drawCircle(6.5f, 12, 4.9f, p);
                 c.drawCircle(6.5f, 12, .75f, p);

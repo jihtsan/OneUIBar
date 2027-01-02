@@ -18,10 +18,50 @@ final class RowSignals {
     private final Runnable changed;
     private final ConnectivityManager networks;
     private final Set<Network> tunnels = new HashSet<>();
-    private ConnectivityManager.NetworkCallback vpn;
+    private ConnectivityManager.NetworkCallback vpn, network;
+
+    void watchNetwork(boolean enabled) {
+        if (enabled == (network != null)) return;
+        if (!enabled) {
+            try {
+                networks.unregisterNetworkCallback(network);
+            } catch (RuntimeException ignored) {
+                // Registration may already be gone.
+            }
+            network = null;
+            return;
+        }
+        network = new ConnectivityManager.NetworkCallback() {
+            @Override public void onAvailable(Network n) { if (network == this) changed.run(); }
+            @Override public void onLost(Network n) { if (network == this) changed.run(); }
+        };
+        try {
+            networks.registerNetworkCallback(new NetworkRequest.Builder().clearCapabilities().build(),
+                    network, new Handler(context.getMainLooper()));
+        } catch (RuntimeException unavailable) {
+            network = null;
+        }
+    }
+
     private BluetoothReceiver bluetooth;
     private Hotspot hotspot;
     private boolean airplane, connected, sharing;
+    Boolean nfc, saver;
+
+    void readOptional() {
+        try {
+            var manager = context.getSystemService(android.nfc.NfcManager.class);
+            var adapter = manager == null ? null : manager.getDefaultAdapter();
+            nfc = adapter == null ? null : Boolean.valueOf(adapter.isEnabled());
+        } catch (RuntimeException unavailable) {
+            nfc = null;
+        }
+        try {
+            saver = networks.getRestrictBackgroundStatus() != ConnectivityManager.RESTRICT_BACKGROUND_STATUS_DISABLED;
+        } catch (RuntimeException unavailable) {
+            saver = null;
+        }
+    }
 
     RowSignals(Context context, Runnable changed) {
         this.context = context;
@@ -61,6 +101,9 @@ final class RowSignals {
     Set<LayoutItem> keepNative(Prefs prefs, boolean sleep) {
         var keep = EnumSet.noneOf(LayoutItem.class);
         if (!sleep) keep.add(LayoutItem.SLEEP);
+        if (!prefs.shows(LayoutItem.NFC) || nfc == null) keep.add(LayoutItem.NFC);
+        if (!prefs.shows(LayoutItem.DATA) || saver == null) keep.add(LayoutItem.DATA);
+        if (!prefs.shows(LayoutItem.POWER)) keep.add(LayoutItem.POWER);
         if (vpn == null && prefs.shows(LayoutItem.VPN)) keep.add(LayoutItem.VPN);
         if (bluetooth == null && prefs.shows(LayoutItem.BLUETOOTH)) keep.add(LayoutItem.BLUETOOTH);
         if (hotspot == null && prefs.shows(LayoutItem.HOTSPOT)) keep.add(LayoutItem.HOTSPOT);
@@ -78,7 +121,7 @@ final class RowSignals {
                 Settings.Global.AIRPLANE_MODE_ON, 0) != 0;
     }
 
-    EnumSet<LayoutItem> visible(Prefs p, StripEvents events, boolean dnd, boolean sleep) {
+    EnumSet<LayoutItem> visible(Prefs p, StripEvents events, boolean dnd, boolean sleep, boolean power) {
         EnumSet<LayoutItem> active = EnumSet.noneOf(LayoutItem.class);
         for (var item : LayoutItem.values()) {
             if (!p.shows(item)) continue;
@@ -92,6 +135,10 @@ final class RowSignals {
                 case SOUND -> events.mode != android.media.AudioManager.RINGER_MODE_NORMAL;
                 case DND -> dnd;
                 case SLEEP -> sleep;
+                case SPEED -> true;
+                case NFC -> Boolean.TRUE.equals(nfc);
+                case DATA -> Boolean.TRUE.equals(saver);
+                case POWER -> power;
             };
             if (enabled) active.add(item);
         }

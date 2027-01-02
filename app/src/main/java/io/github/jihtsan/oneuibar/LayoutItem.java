@@ -12,6 +12,10 @@ enum LayoutItem {
     SOUND("静音 / 振动", false, "volume", "mute"),
     PLANE("飞行模式", true, "airplane"),
     SLEEP("睡眠模式", true, "mode"),
+    NFC("NFC", false, "nfc"),
+    DATA("节省流量", false, "data_saver"),
+    POWER("省电模式", false, "power_saver"),
+    SPEED("实时网速", false),
     DUO("三合一", true, "battery_icon", "wifi", "mobile", "mobile2", "stacked_mobile");
 
     final String title;
@@ -23,6 +27,8 @@ enum LayoutItem {
         this.defaultOn = defaultOn;
         this.slots = List.of(slots);
     }
+
+    boolean optional() { return this == NFC || this == DATA || this == POWER; }
 
     String key() {
         return "row_" + name();
@@ -37,16 +43,15 @@ enum LayoutItem {
                 // Ignore removed keys when restoring settings from an older version.
             }
         }
-        // An existing order may already end with DUO. Insert the new item before it
-        // without disturbing prior choices, including an explicitly moved sleep icon.
-        boolean insertSleep = items.contains(DUO) && !items.contains(SLEEP);
-        Collections.addAll(items, values());
-        var result = new ArrayList<>(items);
-        if (insertSleep) {
-            result.remove(SLEEP);
-            result.add(result.indexOf(DUO), SLEEP);
+        for (var item : values()) {
+            if (items.contains(item)) continue;
+            if (items.contains(DUO) && (item == SLEEP || item == SPEED || item.optional())) {
+                var list = new ArrayList<>(items);
+                list.add(list.indexOf(DUO), item);
+                items = new LinkedHashSet<>(list);
+            } else items.add(item);
         }
-        return result;
+        return new ArrayList<>(items);
     }
 
     static Set<String> managedSlots(Set<LayoutItem> keepNative) {
@@ -60,26 +65,38 @@ enum LayoutItem {
 
     record Placement(LayoutItem item, float center, float size) {}
 
-    static List<Placement> place(List<LayoutItem> order, Set<LayoutItem> active,
-            float end, float limit, float size, float duo, float gap) {
-        List<Placement> result = new ArrayList<>();
+    record Row(List<Placement> items, Set<LayoutItem> omitted, boolean restore) {
+        boolean has(LayoutItem item) { return items.stream().anyMatch(p -> p.item == item); }
+    }
+
+    static Row fit(List<LayoutItem> order, Set<LayoutItem> active, SafeArea.Band room,
+            float size, float duo, float speed, float gap, boolean simplify) {
+        var visible = EnumSet.noneOf(LayoutItem.class);
+        visible.addAll(active);
+        var omitted = EnumSet.noneOf(LayoutItem.class);
         float width = 0;
+        for (var item : visible) width += item == DUO ? duo : item == SPEED ? speed : size;
+        // Earlier items have lower priority within a tier. Never drop a critical replacement.
         for (var item : order) {
-            if (active.contains(item)) width += (item == DUO ? duo : size) + gap;
+            if (width <= room.width() || !simplify) break;
+            if (item == DUO || item == VPN || item == PLANE || item == HOTSPOT) continue;
+            if (visible.remove(item)) {
+                omitted.add(item);
+                width -= item == SPEED ? speed : size;
+            }
         }
-        if (width <= 0 || end <= limit) return result;
-        // Reduce gaps first, then scale the group to keep it out of the camera cutout.
-        int count = active.size();
-        float icons = width - count * gap;
-        if (count > 1) gap = Math.max(0, Math.min(gap, (end - limit - icons) / (count - 1)));
-        float scale = Math.min(1, (end - limit) / icons);
-        float x = end - icons * scale - (count - 1) * gap;
+        if (width > room.width()) return new Row(List.of(), Set.copyOf(active), true);
+        if (visible.isEmpty()) return new Row(List.of(), omitted, false);
+        int gaps = visible.size() - 1;
+        if (gaps > 0) gap = Math.max(0, Math.min(gap, (room.width() - width) / gaps));
+        float x = room.right() - width - gaps * gap;
+        var result = new ArrayList<Placement>();
         for (var item : order) {
-            if (!active.contains(item)) continue;
-            float w = (item == DUO ? duo : size) * scale;
+            if (!visible.contains(item)) continue;
+            float w = item == DUO ? duo : item == SPEED ? speed : size;
             result.add(new Placement(item, x + w / 2, w));
             x += w + gap;
         }
-        return result;
+        return new Row(List.copyOf(result), Set.copyOf(omitted), false);
     }
 }

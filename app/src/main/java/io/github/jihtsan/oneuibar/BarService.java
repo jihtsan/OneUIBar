@@ -17,6 +17,14 @@ import java.util.Set;
 public final class BarService extends Service {
     private static final String CHANNEL = "one-ui-bar", STOP = "stop";
     static boolean active;
+    record DisplayPlan(SafeArea.Result area, LayoutItem.Row row, String details) {}
+    static DisplayPlan preview;
+    static final Set<Runnable> layoutObservers = new java.util.HashSet<>();
+    private static void publish(DisplayPlan next) {
+        if (java.util.Objects.equals(preview, next)) return;
+        preview = next;
+        for (Runnable observer : layoutObservers) observer.run();
+    }
     static boolean restored;
     static final java.util.Set<Runnable> serviceObservers = new java.util.HashSet<>();
     private static final String DATA_SIM_CHANGED =
@@ -28,6 +36,7 @@ public final class BarService extends Service {
 
     private void syncIcons() {
         keptNative = null;
+        indicator.independentReleased = false;
         if (!prefs.layout()) applyIcons(Set.of());
         indicator.requestUpdate();
     }
@@ -69,6 +78,7 @@ public final class BarService extends Service {
                             indicator.signals.updateAirplane();
                             indicator.contentChanged();
                         }
+                        indicator.appearance.geometryChanged();
                         if (indicator.plan.cell()) {
                             indicator.radios.checkSubscription();
                             indicator.contentChanged();
@@ -146,6 +156,10 @@ public final class BarService extends Service {
                         Intent.ACTION_SCREEN_OFF,
                         DATA_SIM_CHANGED,
                         PowerManager.ACTION_POWER_SAVE_MODE_CHANGED,
+                        android.net.ConnectivityManager.ACTION_RESTRICT_BACKGROUND_CHANGED,
+                        android.nfc.NfcAdapter.ACTION_ADAPTER_STATE_CHANGED,
+                        Intent.ACTION_HEADSET_PLUG,
+                        android.location.LocationManager.MODE_CHANGED_ACTION,
                         NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED,
                         android.telephony.SubscriptionManager.ACTION_DEFAULT_SUBSCRIPTION_CHANGED,
                         Intent.ACTION_AIRPLANE_MODE_CHANGED,
@@ -208,6 +222,8 @@ public final class BarService extends Service {
             out.println(indicator.appearance.diagnostics());
             out.println(indicator.radios.diagnostics());
             out.println(indicator.modeIcon.diagnostics());
+            if (preview != null) out.println("layout: " + preview.details() + " " + preview.row()
+                    + " speed=" + indicator.traffic.reading);
             out.println("indicator: visible=" + indicator.enabled + " draws=" + indicator.draws
                     + " managed=" + indicator.managed + " stripLayouts=" + indicator.stripLayouts + " animated=" + indicator.framePending
                     + " " + indicator.plan);
@@ -215,12 +231,12 @@ public final class BarService extends Service {
     }
 
     private final class Indicator extends View {
-        final float dp = getResources().getDisplayMetrics().density;
+        float dp = getResources().getDisplayMetrics().density;
         final Ring ring = new Ring();
         final StatusStrip strip = new StatusStrip();
         private IndicatorPlan plan = IndicatorPlan.NONE;
         private final StripEvents stripEvents = new StripEvents(BarService.this, this::contentChanged);
-        private final RowSignals signals = new RowSignals(BarService.this, this::contentChanged);
+        private final RowSignals signals = new RowSignals(BarService.this, this::requestUpdate);
         private final RowPainter painter = new RowPainter();
         private boolean managed;
         private int draws, stripLayouts;
@@ -246,7 +262,32 @@ public final class BarService extends Service {
         };
         private int level, temp = -1;
         private int status = BatteryManager.BATTERY_STATUS_UNKNOWN;
-        private final CompactGlyph glyph = new CompactGlyph();
+        private final TrafficMonitor traffic = new TrafficMonitor(this);
+        private SamsungBounds measured = SamsungBounds.NONE, pendingBounds = SamsungBounds.NONE;
+        private SafeArea.Band stripRoom = new SafeArea.Band(0, 0);
+        private LayoutItem.Row row = new LayoutItem.Row(List.of(), Set.of(), false);
+        private float rowY, drift;
+        private boolean syncFailed, independentReleased;
+        private Set<String> hidden = Set.of();
+        private final Runnable releaseSpace = () -> acceptBounds(pendingBounds);
+
+        private void acceptBounds(SamsungBounds value) {
+            if (!enabled || measured.equals(value)) return;
+            measured = value;
+            reflow();
+        }
+
+        private void boundsChanged(SamsungBounds next) {
+            if (!enabled) return;
+            removeCallbacks(releaseSpace);
+            if (next.width() != 0 && measured.width() == next.width()
+                    && (measured.left() > next.left() || measured.right() > next.right())) {
+                pendingBounds = next;
+                acceptBounds(new SamsungBounds(next.width(), Math.max(measured.left(), next.left()),
+                        Math.max(measured.right(), next.right()), Math.max(measured.speed(), next.speed())));
+                postDelayed(releaseSpace, 400);
+            } else acceptBounds(next);
+        }
         private final RadioMonitor radios = new RadioMonitor(BarService.this, this::contentChanged);
         private final ModeIcon modeIcon = new ModeIcon(BarService.this, this::requestUpdate);
         private boolean saving, dnd, watchingDnd;
@@ -279,10 +320,10 @@ public final class BarService extends Service {
             detectedInk = ink;
             for (Runnable observer : inkObservers) observer.run();
             invalidate();
-        });
+        }, this::boundsChanged);
         private float cx, cy;
         private final Runnable update = this::refresh;
-        private boolean barsVisible = true;
+        private WindowInsets lastInsets;
 
         void requestUpdate() {
             removeCallbacks(update);
@@ -291,6 +332,7 @@ public final class BarService extends Service {
 
         void contentChanged() {
             if (!enabled) return;
+            if (plan.compact()) reflow();
             if (plan.strip()) {
                 strip.layout(prefs, radios.snapshot(level, status, saving), stripEvents, temp, dp);
                 stripLayouts++;
@@ -308,6 +350,10 @@ public final class BarService extends Service {
             cancelFrame();
             if (!enabled) return;
             enabled = false;
+            removeCallbacks(releaseSpace);
+            traffic.configure(false, false);
+            measured = SamsungBounds.NONE;
+            publish(null);
             unregisterReceiver(battery);
             watchDnd(false);
             modeIcon.configure(false);
@@ -319,6 +365,7 @@ public final class BarService extends Service {
                 keptNative = applyIcons(keep) ? keep : null;
             }
             signals.stop();
+            signals.watchNetwork(false);
             plan = IndicatorPlan.NONE;
             appearance.hide();
             radios.configure(plan);
@@ -330,9 +377,8 @@ public final class BarService extends Service {
             super(BarService.this);
             setOnApplyWindowInsetsListener(
                     (v, insets) -> {
-                        boolean visible = insets.isVisible(WindowInsets.Type.statusBars());
-                        if (barsVisible != visible) {
-                            barsVisible = visible;
+                        if (!insets.equals(lastInsets)) {
+                            lastInsets = insets;
                             requestUpdate();
                         }
                         return insets;
@@ -385,20 +431,18 @@ public final class BarService extends Service {
                 registerReceiver(battery, new IntentFilter(Intent.ACTION_BATTERY_CHANGED),
                         RECEIVER_NOT_EXPORTED);
             }
+            dp = getResources().getDisplayMetrics().density;
             saving = power.isPowerSaveMode();
             managed = prefs.layout();
-            modeIcon.configure(prefs.compact() && (managed || prefs.number("compact_side", 1) == 1));
+            modeIcon.configure(prefs.compact() || prefs.on("strip"));
+            signals.watchNetwork(prefs.on("avoid") && (prefs.compact() || prefs.on("strip"))
+                    && "samsung".equalsIgnoreCase(Build.MANUFACTURER));
             signals.configure(managed ? prefs : null);
-            if (managed) {
-                var keep = signals.keepNative(prefs, modeIcon.sleep());
-                if (!keep.equals(keptNative)) {
-                    if (applyIcons(keep)) keptNative = keep;
-                    else {
-                        signals.stop();
-                        keptNative = null;
-                        managed = false;
-                    }
-                }
+            if (prefs.compact() || prefs.on("strip")) signals.readOptional();
+            try {
+                hidden = new java.util.HashSet<>(java.util.Arrays.asList(NativeIcons.read(BarService.this).split(",")));
+            } catch (SecurityException unavailable) {
+                hidden = new java.util.HashSet<>();
             }
             plan = managed ? IndicatorPlan.layout(prefs.on("fixed"), prefs.shows(LayoutItem.DUO),
                     prefs.shows(LayoutItem.ALARM), prefs.shows(LayoutItem.SOUND))
@@ -407,7 +451,13 @@ public final class BarService extends Service {
             radios.configure(plan);
             boolean avoidDnd = needsDnd();
             watchDnd(avoidDnd);
-            if (!plan.compact() || !prefs.smart()) appearance.hide();
+            if (!plan.compact()) {
+                traffic.configure(false, false);
+                if (!plan.strip()) {
+                    appearance.hide();
+                    publish(null);
+                }
+            }
             if (plan.compact()) {
                 cancelFrame();
                 int filter = avoidDnd
@@ -415,12 +465,8 @@ public final class BarService extends Service {
                         : NotificationManager.INTERRUPTION_FILTER_ALL;
                 dnd = filter != NotificationManager.INTERRUPTION_FILTER_ALL
                         && filter != NotificationManager.INTERRUPTION_FILTER_UNKNOWN;
-                if (prefs.smart()) {
-                    // The anti-burn-in offset is cosmetic. It must not cause policy reads.
-                    Geometry.Center point = compactCenter(-1);
-                    appearance.show(Math.round(point.x() * dp), Math.round(point.y() * dp));
-                }
-                invalidate();
+                reflow();
+                appearance.geometryChanged();
                 return;
             }
             int rotation = getDisplay().getRotation();
@@ -436,17 +482,97 @@ public final class BarService extends Service {
                     Geometry.place(x, y, rotation, prefs.x() * dp / 4, prefs.y() * dp / 4);
             cx = origin.x();
             cy = origin.y();
+            if (plan.strip()) {
+                reflow();
+                appearance.geometryChanged();
+            }
             contentChanged();
         }
 
-        private Geometry.Center compactCenter(long minute) {
-            int edge = managed ? prefs.number("row_edge", 18) : prefs.number("compact_edge", 98);
-            int gap = managed ? prefs.number("row_gap", 5) : 5;
-            return CompactState.place(getWidth() / dp, getHeight() / dp,
-                    prefs.number("compact_size", 32), CompactState.modeEdge(edge, gap, modeIcon.needsInset(managed)),
-                    prefs.number("compact_top", 22), managed || prefs.number("compact_side", 1) == 1,
-                    !managed && dnd && !prefs.on("ignore_dnd"),
-                    minute);
+        private void reflow() {
+            if (!enabled || getWidth() <= 0 || (!plan.compact() && !plan.strip())) return;
+            boolean measure = prefs.on("avoid") && "samsung".equalsIgnoreCase(Build.MANUFACTURER);
+            float gap = managed ? prefs.number("row_gap", 5) : 5;
+            var safety = new WindowSafety(this, prefs, measured, Math.max(2, gap));
+            var keep = managed ? signals.keepNative(prefs, modeIcon.sleep()) : Set.<LayoutItem>of();
+            safety.nativeBar(managed, modeIcon, dnd, saving, signals, keep, hidden, Math.max(2, gap));
+            if (plan.strip()) {
+                safety.ring(cx / dp, cy / dp, prefs.radius() / 4f + prefs.stroke() / 8f + 4);
+                var area = safety.solve(prefs.number("top", 58), prefs.number("text", 12),
+                        prefs.number("inset", 14), prefs.number("side", 1));
+                stripRoom = area.room();
+                publish(new DisplayPlan(area, new LayoutItem.Row(List.of(), Set.of(), false),
+                        "指示栏可用 " + Math.round(stripRoom.width()) + " dp · " + area.reason()));
+                appearance.show(0, 0, false, measure);
+                invalidate();
+                return;
+            }
+            boolean right = managed || prefs.number("compact_side", 1) == 1;
+            float size = prefs.number("compact_size", 32);
+            float icon = prefs.number("row_size", 15);
+            float font = prefs.number("speed_font", 9);
+            float half = Math.max(size / 2, managed && prefs.shows(LayoutItem.SPEED) ? font * 1.2f : 0);
+            float edge = managed ? prefs.number("row_edge", 18) : prefs.number("compact_edge", 98);
+            float top = Math.max(half + 1, prefs.number("compact_top", 22));
+            var area = safety.solve(top, half, edge, right ? 1 : 0);
+            var active = managed ? signals.visible(prefs, stripEvents, dnd, modeIcon.sleep(), saving)
+                    : java.util.EnumSet.of(LayoutItem.DUO);
+            active.removeAll(keep);
+            boolean nativeSpeed = modeIcon.speed || (measured.width() == getWidth() && measured.speed() > 0)
+                    || prefs.on("reserve_speed");
+            if (nativeSpeed) active.remove(LayoutItem.SPEED);
+            var room = area.room();
+            if (!right && room.width() >= size) room = new SafeArea.Band(room.left(), room.left() + size);
+            row = LayoutItem.fit(prefs.layoutOrder(), active, room, icon, size, painter.speedWidth(font),
+                    gap, prefs.on("simplify"));
+            if (managed) {
+                Set<LayoutItem> desired = row.restore() ? java.util.EnumSet.allOf(LayoutItem.class) : keep;
+                if (!desired.equals(keptNative) || !hidden.containsAll(LayoutItem.managedSlots(desired))
+                        || !NativeIcons.allowed(BarService.this)) {
+                    boolean ok = NativeIcons.sync(BarService.this, true, desired);
+                    keptNative = ok ? desired : null;
+                    syncFailed = !ok;
+                    if (ok) hidden.addAll(LayoutItem.managedSlots(desired));
+                    else NativeIcons.restore(BarService.this);
+                }
+                if (syncFailed) row = new LayoutItem.Row(List.of(), Set.copyOf(active), true);
+            } else {
+                if (row.restore() != independentReleased || syncFailed) {
+                    syncFailed = !NativeIcons.sync(BarService.this, !row.restore(), Set.of());
+                    if (!syncFailed) independentReleased = row.restore();
+                }
+            }
+            long minute = SystemClock.elapsedRealtime() / 60000;
+            rowY = top + (prefs.on("fixed") ? 0 : (minute / 6 % 3 - 1) * .5f);
+            float free = 0;
+            if (!row.items().isEmpty()) {
+                var first = row.items().get(0);
+                free = right ? first.center() - first.size() / 2 - room.left()
+                        : area.room().right() - first.center() - first.size() / 2;
+            }
+            drift = prefs.on("fixed") ? 0 : SafeArea.drift(free, right, minute);
+            traffic.configure(row.has(LayoutItem.SPEED), prefs.number("traffic", 0) == 1);
+            String details = (right ? "右侧 " + Math.round(area.margin()) : "左侧 " + Math.round(room.left()))
+                    + " dp · 可用 " + Math.round(room.width()) + " dp"
+                    + (measure && measured.width() == getWidth() ? " · 实测" : " · 基础")
+                    + (area.reason().isEmpty() ? "" : "\n" + area.reason());
+            if (nativeSpeed && managed && prefs.shows(LayoutItem.SPEED)) details += "\n已为原生网速留位，暂停自绘网速";
+            if (syncFailed) details += "\n系统图标同步失败，请重新授权并恢复";
+            else if (row.restore()) details += "\n空间不足，已交还系统";
+            else if (!row.omitted().isEmpty()) {
+                var omitted = new java.util.StringJoiner("、");
+                for (var item : row.omitted()) omitted.add(item.title);
+                details += "\n空间不足，收起 " + omitted;
+            }
+            publish(new DisplayPlan(area, row, details));
+            float point = room.right();
+            for (var item : row.items()) {
+                point = item.center();
+                if (item.item() == LayoutItem.DUO) break;
+            }
+            appearance.show(Math.round(point * dp), Math.round(top * dp),
+                    prefs.smart() && !row.items().isEmpty(), measure);
+            invalidate();
         }
 
         @Override
@@ -454,16 +580,13 @@ public final class BarService extends Service {
             if (!enabled) return;
             draws++;
             if (plan.compact()) {
-                float size = prefs.number("compact_size", 32);
-                Geometry.Center center = compactCenter(
-                        prefs.on("fixed") ? -1 : SystemClock.elapsedRealtime() / 60000);
                 int ink = prefs.compactInk(getResources().getConfiguration().isNightModeActive());
-                CompactState data = radios.snapshot(level, status, saving);
-                if (managed) {
-                    painter.draw(c, prefs, signals.visible(prefs, stripEvents, dnd, modeIcon.sleep()), data, ink,
-                            (center.x() + size / 2) * dp, getWidth() / 2f + 23 * dp, center.y() * dp,
-                            dp, stripEvents.mode == android.media.AudioManager.RINGER_MODE_VIBRATE);
-                } else glyph.draw(c, center.x() * dp, center.y() * dp, size * dp, data, prefs.on("digits"), ink);
+                c.save();
+                c.translate(drift * dp, 0);
+                painter.draw(c, prefs, row.items(), radios.snapshot(level, status, saving), ink,
+                        rowY * dp, dp, stripEvents.mode == android.media.AudioManager.RINGER_MODE_VIBRATE,
+                        traffic.reading);
+                c.restore();
                 return;
             }
             boolean charging = status == BatteryManager.BATTERY_STATUS_CHARGING;
@@ -480,7 +603,7 @@ public final class BarService extends Service {
                     level,
                     charging,
                     motion);
-            if (plan.strip()) strip.paint(c, prefs, dp, cy, r);
+            if (plan.strip()) strip.paint(c, prefs, dp, stripRoom);
             if (motion == 2) cancelFrame();
             else if (!framePending) {
                 framePending = true;

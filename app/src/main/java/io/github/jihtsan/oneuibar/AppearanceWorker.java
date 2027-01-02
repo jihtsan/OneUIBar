@@ -17,6 +17,25 @@ import rikka.shizuku.SystemServiceHelper;
 
 /** Shizuku-only process. Read display policy through a transient pipe, without spawning a shell. */
 public final class AppearanceWorker extends IAppearance.Stub {
+    @Override public synchronized int[] barBounds() {
+        if (destroyed) return null;
+        Process child = null;
+        try {
+            child = new ProcessBuilder("/system/bin/dumpsys", "-t", "2", "activity", "service",
+                    "com.android.systemui/.SystemUIService", "PhoneStatusBarViewControllerExt")
+                    .redirectErrorStream(true).start();
+            try (var input = new BufferedReader(new InputStreamReader(
+                    child.getInputStream(), StandardCharsets.UTF_8))) {
+                SamsungBounds result = SamsungBounds.read(input);
+                return new int[]{result.width(), result.left(), result.right(), result.speed()};
+            }
+        } catch (IOException | RuntimeException unavailable) {
+            return null;
+        } finally {
+            if (child != null) child.destroyForcibly();
+        }
+    }
+
     private IBinder window;
     private volatile Process stream;
     private boolean destroyed;
